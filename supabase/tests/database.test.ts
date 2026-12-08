@@ -1,0 +1,501 @@
+/**
+ * Integration tests of the SQL migrations on PGlite (PostgreSQL in WebAssembly)
+ * with a Supabase auth shim. NOT a test against hosted Supabase.
+ *
+ * All names, codes, prices and tax rates below are SYNTHETIC TEST DATA.
+ */
+import type { PGlite, Transaction } from '@electric-sql/pglite'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+import { computeOverdueInterest } from '../../src/domain/credit'
+import { addDays } from '../../src/domain/dates'
+import { gstinCheckChar } from '../../src/domain/gst'
+import { computeInvoice } from '../../src/domain/invoice'
+import { percentToBp, rupeesToPaise } from '../../src/domain/money'
+import { ROLE_PERMISSIONS } from '../../src/domain/permissions'
+import { toMilli } from '../../src/domain/quantity'
+import { as, createAuthUser, createTestDatabase, one, rows } from './pglite-harness'
+
+const U = {
+  owner: '00000000-0000-4000-8000-000000000001',
+  cashier: '00000000-0000-4000-8000-000000000002',
+  warehouse: '00000000-0000-4000-8000-000000000003',
+  accountant: '00000000-0000-4000-8000-000000000004',
+  outsider: '00000000-0000-4000-8000-000000000005',
+}
+
+let db: PGlite
+const ids: Record<string, string> = {}
+
+const asUser = <T>(user: string, fn: (tx: Transaction) => Promise<T>) => as(db, 'authenticated', user, fn)
+
+async function expectError(promise: Promise<unknown>, pattern: RegExp) {
+  await expect(promise).rejects.toThrow(pattern)
+}
+
+beforeAll(async () => {
+  db = await createTestDatabase()
+  for (const [name, id] of Object.entries(U)) await createAuthUser(db, id, `${name}@example.test`)
+})
+
+afterAll(async () => {
+  await db?.close()
+})
+
+describe('schema', () => {
+  it('enables RLS on every public table', async () => {
+    const noRls = await rows<{ relname: string }>(
+      db,
+      `select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+        where n.nspname = 'public' and c.relkind = 'r' and not c.relrowsecurity`,
+    )
+    expect(noRls).toEqual([])
+  })
+
+  it('stores the same role → permission matrix as the frontend', async () => {
+    const dbRows = await rows<{ role: keyof typeof ROLE_PERMISSIONS; permission_code: string }>(
+      db,
+      'select role::text, permission_code from public.role_permissions',
+    )
+    for (const role of Object.keys(ROLE_PERMISSIONS) as (keyof typeof ROLE_PERMISSIONS)[]) {
+      const fromDb = dbRows.filter((r) => r.role === role).map((r) => r.permission_code).sort()
+      expect(fromDb, role).toEqual([...ROLE_PERMISSIONS[role]].sort())
+    }
+  })
+
+  it('does not let anon read anything', async () => {
+    const r = await as(db, 'anon', null, (tx) => rows(tx, 'select * from public.organizations'))
+    expect(r).toEqual([])
+    await expectError(as(db, 'anon', null, (tx) => tx.query('select public.my_permissions()')), /permission denied/)
+  })
+})
+
+describe('bootstrap and staff', () => {
+  it('lets the first user bootstrap the organization with defaults', async () => {
+    const r = await asUser(U.owner, (tx) =>
+      one<{ id: string }>(tx, `select public.bootstrap_organization('Test Org', 'Test Owner') as id`),
+    )
+    ids.org = r.id
+    const settings = await asUser(U.owner, (tx) =>
+      one<{ default_credit_days: number; overdue_interest_rate: string; gstin: string | null }>(
+        tx,
+        'select default_credit_days, overdue_interest_rate, gstin from public.business_settings',
+      ),
+    )
+    expect(settings).toEqual({ default_credit_days: 90, overdue_interest_rate: '18.00', gstin: null })
+    const cats = await asUser(U.owner, (tx) => rows<{ name: string }>(tx, 'select name from public.product_categories order by sort_order'))
+    expect(cats.map((c) => c.name)).toEqual(['Linen', 'Cotton', 'Silk', 'Handloom', 'Dhotis', 'Other'])
+    const taxRates = await asUser(U.owner, (tx) => rows(tx, 'select * from public.tax_rates'))
+    expect(taxRates).toEqual([]) // no GST rates are invented
+  })
+
+  it('refuses a second bootstrap', async () => {
+    await expectError(
+      asUser(U.outsider, (tx) => tx.query(`select public.bootstrap_organization('Other', 'Someone')`)),
+      /already been set up/,
+    )
+  })
+
+  it('lets the owner add staff with roles', async () => {
+    await asUser(U.owner, async (tx) => {
+      await tx.query(`select public.add_staff_member('cashier@example.test', 'Test Cashier', 'cashier')`)
+      await tx.query(`select public.add_staff_member('warehouse@example.test', 'Test Storekeeper', 'warehouse_staff')`)
+      await tx.query(`select public.add_staff_member('accountant@example.test', 'Test Accountant', 'accountant')`)
+    })
+    const perms = await asUser(U.cashier, (tx) => rows<{ p: string }>(tx, 'select public.my_permissions() as p'))
+    expect(perms.map((p) => p.p).sort()).toEqual([...ROLE_PERMISSIONS.cashier].sort())
+  })
+
+  it('prevents non-owners from managing staff or escalating their own role', async () => {
+    await expectError(
+      asUser(U.cashier, (tx) => tx.query(`select public.update_staff_member($1, 'owner', true)`, [U.cashier])),
+      /Permission denied: users.manage/,
+    )
+    await expectError(
+      asUser(U.cashier, (tx) => tx.query(`update public.profiles set role = 'owner' where id = $1`, [U.cashier])),
+      /permission denied/,
+    )
+    // Own name is editable
+    await asUser(U.cashier, (tx) => tx.query(`update public.profiles set full_name = 'Renamed Cashier' where id = $1`, [U.cashier]))
+  })
+
+  it('protects the last active owner', async () => {
+    await expectError(
+      asUser(U.owner, (tx) => tx.query(`select public.update_staff_member($1, 'manager', true)`, [U.owner])),
+      /last active owner/,
+    )
+  })
+
+  it('isolates users without a profile', async () => {
+    const r = await asUser(U.outsider, (tx) => rows(tx, 'select * from public.business_settings'))
+    expect(r).toEqual([])
+  })
+})
+
+describe('settings and catalogue', () => {
+  it('lets the owner configure settings, but not a cashier', async () => {
+    await asUser(U.owner, (tx) =>
+      tx.query(`update public.business_settings set state_code = '29', remnant_threshold_meters = 2, invoice_prefix = 'T'`),
+    )
+    const r = await asUser(U.cashier, (tx) => tx.query(`update public.business_settings set default_credit_days = 5`))
+    expect(r.affectedRows).toBe(0)
+    const s = await asUser(U.owner, (tx) => one<{ default_credit_days: number }>(tx, 'select default_credit_days from public.business_settings'))
+    expect(s.default_credit_days).toBe(90)
+  })
+
+  it('validates GSTIN format in the database', async () => {
+    await expectError(asUser(U.owner, (tx) => tx.query(`update public.business_settings set gstin = 'NOT-A-GSTIN'`)), /check constraint/)
+    const body = '29ABCDE1234F1Z'
+    await asUser(U.owner, (tx) => tx.query(`update public.business_settings set gstin = $1`, [body + gstinCheckChar(body)]))
+  })
+
+  it('builds a catalogue with configurable tax, counts and attributes', async () => {
+    await asUser(U.owner, async (tx) => {
+      ids.tax = (await one<{ id: string }>(tx, `insert into public.tax_rates (organization_id, name, rate) values ($1, 'TEST RATE A', 5) returning id`, [ids.org])).id
+      ids.hsn = (await one<{ id: string }>(tx, `insert into public.hsn_codes (organization_id, code, default_tax_rate_id) values ($1, '1234', $2) returning id`, [ids.org, ids.tax])).id
+      const cat = await one<{ id: string }>(tx, `select id from public.product_categories where name = 'Cotton'`)
+      const meter = await one<{ id: string }>(tx, `select id from public.units where code = 'meter'`)
+      const piece = await one<{ id: string }>(tx, `select id from public.units where code = 'piece'`)
+      ids.count = (await one<{ id: string }>(tx, `insert into public.fabric_counts (organization_id, label) values ($1, 'TEST-COUNT') returning id`, [ids.org])).id
+      ids.colour = (await one<{ id: string }>(tx, `insert into public.attribute_values (organization_id, attribute, value) values ($1, 'colour', 'Test Colour') returning id`, [ids.org])).id
+      ids.width = (await one<{ id: string }>(tx, `insert into public.attribute_values (organization_id, attribute, value) values ($1, 'width', 'Test Width') returning id`, [ids.org])).id
+
+      const p1 = await one<{ id: string }>(tx,
+        `insert into public.products (organization_id, category_id, code, name, unit_id, hsn_code_id, tax_rate_id)
+         values ($1, $2, 'TFAB', 'Test Fabric', $3, $4, $5) returning id`, [ids.org, cat.id, meter.id, ids.hsn, ids.tax])
+      ids.fabric = (await one<{ id: string }>(tx,
+        `insert into public.product_variants (organization_id, product_id, sku, fabric_count_id, colour_id, width_id)
+         values ($1, $2, 'TFAB-1', $3, $4, $5) returning id`, [ids.org, p1.id, ids.count, ids.colour, ids.width])).id
+
+      const p2 = await one<{ id: string }>(tx,
+        `insert into public.products (organization_id, category_id, code, name, unit_id, hsn_code_id, tax_rate_id)
+         values ($1, $2, 'TPCS', 'Test Piece Item', $3, $4, $5) returning id`, [ids.org, cat.id, piece.id, ids.hsn, ids.tax])
+      ids.pieceItem = (await one<{ id: string }>(tx,
+        `insert into public.product_variants (organization_id, product_id, sku) values ($1, $2, 'TPCS-1') returning id`, [ids.org, p2.id])).id
+
+      await tx.query(`select public.set_variant_price($1, 'retail', 250, 200)`, [ids.fabric])
+      await tx.query(`select public.set_variant_price($1, 'wholesale', 210, 190)`, [ids.fabric])
+      await tx.query(`select public.set_variant_price($1, 'retail', 1200)`, [ids.pieceItem])
+      await tx.query(`select public.set_variant_price($1, 'retail', 260, 200)`, [ids.fabric]) // price change keeps history
+
+      ids.wh1 = (await one<{ id: string }>(tx, `insert into public.warehouses (organization_id, code, name) values ($1, 'WH1', 'Test Warehouse 1') returning id`, [ids.org])).id
+      ids.wh2 = (await one<{ id: string }>(tx, `insert into public.warehouses (organization_id, code, name) values ($1, 'WH2', 'Test Warehouse 2') returning id`, [ids.org])).id
+    })
+    const history = await asUser(U.owner, (tx) =>
+      rows<{ price: string; current: boolean }>(tx,
+        `select price, effective_to is null as current from public.product_prices where variant_id = $1 and tier = 'retail' order by created_at, price`, [ids.fabric]))
+    expect(history).toEqual([{ price: '250.00', current: false }, { price: '260.00', current: true }])
+    await asUser(U.owner, (tx) => tx.query(`select public.set_variant_price($1, 'retail', 250, 200)`, [ids.fabric]))
+
+    const cat = await asUser(U.cashier, (tx) =>
+      one<{ retail_price: string; wholesale_price: string; colour: string; uom_kind: string; gst_rate: string }>(
+        tx, `select retail_price, wholesale_price, colour, uom_kind, gst_rate from public.variant_catalog where variant_id = $1`, [ids.fabric]))
+    expect(cat).toEqual({ retail_price: '250.00', wholesale_price: '210.00', colour: 'Test Colour', uom_kind: 'meter', gst_rate: '5.00' })
+  })
+
+  it('rejects attribute values of the wrong type on a variant', async () => {
+    await expectError(
+      asUser(U.owner, (tx) =>
+        tx.query(`update public.product_variants set colour_id = $1 where id = $2`, [ids.width, ids.fabric])),
+      /is not a colour/,
+    )
+  })
+
+  it('blocks catalogue writes and price changes for cashiers', async () => {
+    await expectError(asUser(U.cashier, (tx) => tx.query(`select public.set_variant_price($1, 'retail', 1)`, [ids.fabric])), /pricing.manage/)
+    await expectError(
+      asUser(U.cashier, (tx) => tx.query(`insert into public.fabric_counts (organization_id, label) values ($1, 'X')`, [ids.org])),
+      /row-level security/,
+    )
+  })
+})
+
+describe('inventory', () => {
+  it('receives a 100 m roll and piece stock (warehouse staff)', async () => {
+    const roll = await asUser(U.warehouse, (tx) =>
+      one<{ id: string; roll_code: string; remaining_length: string; status: string }>(
+        tx, `select id, roll_code, remaining_length, status from public.receive_roll($1, $2, 100)`, [ids.fabric, ids.wh1]))
+    ids.roll = roll.id
+    expect(roll.remaining_length).toBe('100.000')
+    expect(roll.status).toBe('available')
+    expect(roll.roll_code).toMatch(/^R\d{4}-000001$/)
+    const qty = await asUser(U.warehouse, (tx) => one<{ q: number }>(tx, `select public.receive_pieces($1, $2, 10) as q`, [ids.pieceItem, ids.wh1]))
+    expect(qty.q).toBe(10)
+  })
+
+  it('rejects rolls for piece items and non-positive lengths', async () => {
+    await expectError(asUser(U.warehouse, (tx) => tx.query(`select public.receive_roll($1, $2, 10)`, [ids.pieceItem, ids.wh1])), /meter-based/)
+    await expectError(asUser(U.warehouse, (tx) => tx.query(`select public.receive_roll($1, $2, 0)`, [ids.fabric, ids.wh1])), /greater than zero/)
+  })
+
+  it('does not allow direct stock table writes, even for warehouse staff', async () => {
+    await expectError(asUser(U.warehouse, (tx) => tx.query(`update public.rolls set remaining_length = 500`)), /permission denied/)
+    await expectError(
+      asUser(U.warehouse, (tx) => tx.query(`update public.piece_stock set quantity = 999`)),
+      /permission denied/,
+    )
+  })
+
+  it('makes negative stock impossible at the constraint level', async () => {
+    await expectError(db.query(`update public.rolls set remaining_length = -1 where id = $1`, [ids.roll]), /rolls_remaining_non_negative|check constraint/)
+    await expectError(db.query(`update public.piece_stock set quantity = -1`), /piece_stock_non_negative/)
+  })
+
+  it('keeps the stock movement journal append-only', async () => {
+    await expectError(db.query(`update public.stock_movements set quantity_delta = 1`), /append-only/)
+    await expectError(db.query(`delete from public.stock_movements`), /append-only/)
+  })
+
+  it('denies inventory receipts to cashiers', async () => {
+    await expectError(asUser(U.cashier, (tx) => tx.query(`select public.receive_pieces($1, $2, 1)`, [ids.pieceItem, ids.wh1])), /inventory.receive/)
+  })
+})
+
+describe('sales, payments and credit', () => {
+  it('bills 12 m from a 100 m roll + 3 pieces and leaves 88 m / 7 pcs', async () => {
+    const invoiceId = await asUser(U.cashier, (tx) =>
+      one<{ id: string }>(tx, `select public.create_sales_invoice($1::jsonb) as id`, [
+        JSON.stringify({
+          channel: 'retail',
+          lines: [
+            { variant_id: ids.fabric, warehouse_id: ids.wh1, roll_id: ids.roll, quantity: 12.5, discount_percent: 10 },
+            { variant_id: ids.pieceItem, warehouse_id: ids.wh1, quantity: 3 },
+          ],
+          bill_discount: 100,
+        }),
+      ]),
+    )
+    ids.invoice1 = invoiceId.id
+    const roll = await asUser(U.warehouse, (tx) => one<{ remaining_length: string }>(tx, 'select remaining_length from public.rolls where id = $1', [ids.roll]))
+    expect(roll.remaining_length).toBe('87.500')
+    const pcs = await asUser(U.warehouse, (tx) => one<{ quantity: number }>(tx, 'select quantity from public.piece_stock where variant_id = $1', [ids.pieceItem]))
+    expect(pcs.quantity).toBe(7)
+  })
+
+  it('computes exactly the same invoice totals as the TypeScript domain logic', async () => {
+    const inv = await asUser(U.cashier, (tx) =>
+      one<Record<string, string>>(tx,
+        `select invoice_number, gross_amount, discount_amount, taxable_amount, cgst_amount, sgst_amount, igst_amount, round_off, grand_total, supply_type
+           from public.sales_invoices where id = $1`, [ids.invoice1]))
+    const ts = computeInvoice({
+      lines: [
+        { key: '1', description: '', hsnCode: '1234', uom: 'meter', quantityMilli: toMilli('12.5'), unitPricePaise: rupeesToPaise(250), listPricePaise: rupeesToPaise(250), priceSource: 'retail', discountPercentBp: percentToBp(10), gstRateBp: percentToBp(5) },
+        { key: '2', description: '', hsnCode: '1234', uom: 'piece', quantityMilli: toMilli(3), unitPricePaise: rupeesToPaise(1200), listPricePaise: rupeesToPaise(1200), priceSource: 'retail', gstRateBp: percentToBp(5) },
+      ],
+      supplyType: 'intra_state',
+      pricesIncludeTax: false,
+      billDiscountPaise: rupeesToPaise(100),
+      roundOffToRupee: true,
+    })
+    const paise = (v: string) => rupeesToPaise(v)
+    expect(inv.invoice_number).toMatch(/^T\/\d{4}-\d{2}\/00001$/)
+    expect(inv.supply_type).toBe('intra_state')
+    expect({
+      gross: paise(inv.gross_amount!), discount: paise(inv.discount_amount!), taxable: paise(inv.taxable_amount!),
+      cgst: paise(inv.cgst_amount!), sgst: paise(inv.sgst_amount!), igst: paise(inv.igst_amount!),
+      roundOff: paise(inv.round_off!), grand: paise(inv.grand_total!),
+    }).toEqual({
+      gross: ts.totals.grossPaise, discount: ts.totals.discountPaise, taxable: ts.totals.taxablePaise,
+      cgst: ts.totals.cgstPaise, sgst: ts.totals.sgstPaise, igst: ts.totals.igstPaise,
+      roundOff: ts.totals.roundOffPaise, grand: ts.totals.grandTotalPaise,
+    })
+  })
+
+  it('refuses to oversell a roll and rolls back the whole invoice', async () => {
+    await expectError(
+      asUser(U.cashier, (tx) =>
+        tx.query(`select public.create_sales_invoice($1::jsonb)`, [
+          JSON.stringify({
+            channel: 'retail',
+            lines: [
+              { variant_id: ids.pieceItem, warehouse_id: ids.wh1, quantity: 1 },
+              { variant_id: ids.fabric, warehouse_id: ids.wh1, roll_id: ids.roll, quantity: 87.501 },
+            ],
+          }),
+        ])),
+      /has only 87.500 m remaining/,
+    )
+    const pcs = await asUser(U.warehouse, (tx) => one<{ quantity: number }>(tx, 'select quantity from public.piece_stock where variant_id = $1', [ids.pieceItem]))
+    expect(pcs.quantity).toBe(7) // the piece line was rolled back too
+  })
+
+  it('enforces negotiated-price permissions and minimum prices', async () => {
+    const sale = (price: number) =>
+      JSON.stringify({ channel: 'retail', lines: [{ variant_id: ids.fabric, warehouse_id: ids.wh1, roll_id: ids.roll, quantity: 1, negotiated_price: price }] })
+    await expectError(asUser(U.cashier, (tx) => tx.query(`select public.create_sales_invoice($1::jsonb)`, [sale(150)])), /below the minimum/)
+    await asUser(U.cashier, (tx) => tx.query(`select public.create_sales_invoice($1::jsonb)`, [sale(220)]))
+    await asUser(U.owner, (tx) => tx.query(`select public.create_sales_invoice($1::jsonb)`, [sale(150)])) // owner may approve
+    await expectError(
+      asUser(U.warehouse, (tx) => tx.query(`select public.create_sales_invoice($1::jsonb)`, [sale(220)])),
+      /sales.create/,
+    )
+  })
+
+  it('enforces role discount limits', async () => {
+    await asUser(U.owner, (tx) => tx.query(`insert into public.role_discount_limits (organization_id, role, max_discount_percent) values ($1, 'cashier', 5)`, [ids.org]))
+    await expectError(
+      asUser(U.cashier, (tx) => tx.query(`select public.create_sales_invoice($1::jsonb)`, [
+        JSON.stringify({ channel: 'retail', lines: [{ variant_id: ids.pieceItem, warehouse_id: ids.wh1, quantity: 1, discount_percent: 6 }] }),
+      ])),
+      /limit for your role/,
+    )
+  })
+
+  it('runs a credit sale: 90-day due date, pending UPI not credited until verified', async () => {
+    await expectError(
+      asUser(U.cashier, (tx) => tx.query(`insert into public.customers (organization_id, name, credit_allowed) values ($1, 'X', true)`, [ids.org])),
+      /credit.manage/,
+    )
+    // Creating a credit customer needs customers.manage AND credit.manage (owner/manager).
+    ids.customer = (
+      await asUser(U.owner, (tx) =>
+        one<{ id: string }>(tx, `insert into public.customers (organization_id, name, customer_type, state_code, credit_allowed, credit_limit)
+                                 values ($1, 'Test Wholesale Buyer', 'wholesale', '29', true, 100000) returning id`, [ids.org]))
+    ).id
+
+    const inv = await asUser(U.cashier, (tx) =>
+      one<{ id: string }>(tx, `select public.create_sales_invoice($1::jsonb) as id`, [
+        JSON.stringify({ channel: 'wholesale', customer_id: ids.customer, is_credit_sale: true,
+          lines: [{ variant_id: ids.fabric, warehouse_id: ids.wh1, roll_id: ids.roll, quantity: 10 }] }),
+      ]))
+    ids.creditInvoice = inv.id
+    const header = await asUser(U.accountant, (tx) =>
+      one<{ invoice_date: string; due_date: string; grand_total: string; interest_rate: string }>(tx,
+        `select invoice_date::text, due_date::text, grand_total, interest_rate from public.sales_invoices where id = $1`, [inv.id]))
+    expect(header.due_date).toBe(addDays(header.invoice_date, 90))
+    expect(header.interest_rate).toBe('18.00')
+    expect(header.grand_total).toBe('2205.00') // 10 m × 210 = 2100 + 5% test rate
+
+    const payId = await asUser(U.cashier, (tx) =>
+      one<{ id: string }>(tx, `select public.record_payment('upi', 1000, $1, $2, 'TEST-REF') as id`, [ids.customer, inv.id]))
+    const pending = await asUser(U.accountant, (tx) =>
+      one<{ status: string; balance: string }>(tx,
+        `select p.status, b.balance from public.payments p, public.customer_balances b where p.id = $1 and b.customer_id = $2`, [payId.id, ids.customer]))
+    expect(pending).toEqual({ status: 'pending_verification', balance: '2205.00' })
+
+    await expectError(
+      asUser(U.cashier, (tx) => tx.query(`select public.verify_payment($1, 'bank_statement', 'UTR-TEST')`, [payId.id])),
+      /payments.verify/,
+    )
+    await expectError(
+      asUser(U.accountant, (tx) => tx.query(`select public.confirm_gateway_payment($1, 'x', 1000, '{}'::jsonb)`, [payId.id])),
+      /permission denied/,
+    )
+    await asUser(U.accountant, (tx) => tx.query(`select public.verify_payment($1, 'bank_statement', 'UTR-TEST')`, [payId.id]))
+    const after = await asUser(U.accountant, (tx) =>
+      one<{ outstanding: string; balance: string }>(tx,
+        `select ib.outstanding, cb.balance from public.invoice_balances ib, public.customer_balances cb
+          where ib.invoice_id = $1 and cb.customer_id = $2`, [inv.id, ids.customer]))
+    expect(after).toEqual({ outstanding: '1205.00', balance: '1205.00' })
+  })
+
+  it('confirms gateway payments only via the service role, idempotently and amount-checked', async () => {
+    const payId = await asUser(U.cashier, (tx) =>
+      one<{ id: string }>(tx, `select public.record_payment('upi', 5, $1, $2) as id`, [ids.customer, ids.creditInvoice]))
+    await expectError(
+      as(db, 'service_role', null, (tx) => tx.query(`select public.confirm_gateway_payment($1, 'GW-1', 6, '{}'::jsonb)`, [payId.id])),
+      /does not match/,
+    )
+    await as(db, 'service_role', null, (tx) => tx.query(`select public.confirm_gateway_payment($1, 'GW-1', 5, '{}'::jsonb)`, [payId.id]))
+    await as(db, 'service_role', null, (tx) => tx.query(`select public.confirm_gateway_payment($1, 'GW-1', 5, '{}'::jsonb)`, [payId.id]))
+    const p = await asUser(U.accountant, (tx) => one<{ status: string; evidence: string }>(tx, 'select status, evidence from public.payments where id = $1', [payId.id]))
+    expect(p).toEqual({ status: 'confirmed', evidence: 'gateway_webhook' })
+  })
+
+  it('confirms cash immediately (cashier-attested) and allocates it', async () => {
+    const payId = await asUser(U.cashier, (tx) =>
+      one<{ id: string }>(tx, `select public.record_payment('cash', 200, $1) as id`, [ids.customer]))
+    const alloc = await asUser(U.accountant, (tx) =>
+      rows<{ amount: string }>(tx, 'select amount from public.payment_allocations where payment_id = $1', [payId.id]))
+    expect(alloc).toEqual([{ amount: '200.00' }])
+  })
+
+  it('computes overdue interest identically to the TypeScript domain logic', async () => {
+    const inv = await asUser(U.accountant, (tx) =>
+      one<{ due_date: string; grand_total: string }>(tx, 'select due_date::text, grand_total from public.sales_invoices where id = $1', [ids.creditInvoice]))
+    const payments = await asUser(U.accountant, (tx) =>
+      rows<{ d: string; amount: string }>(tx,
+        `select p.payment_date::text as d, a.amount from public.payment_allocations a join public.payments p on p.id = a.payment_id
+          where a.invoice_id = $1`, [ids.creditInvoice]))
+    const asOf = addDays(inv.due_date, 45)
+    const dbInterest = await asUser(U.accountant, (tx) =>
+      one<{ interest_accrued: string; days_overdue: number }>(tx, `select * from public.calculate_invoice_interest($1, $2::date)`, [ids.creditInvoice, asOf]))
+    const ts = computeOverdueInterest({
+      amountPaise: rupeesToPaise(inv.grand_total),
+      dueDate: inv.due_date,
+      payments: payments.map((p) => ({ date: p.d, amountPaise: rupeesToPaise(p.amount) })),
+      asOf,
+      policy: { annualInterestBp: 1800, graceDays: 0 },
+    })
+    expect(rupeesToPaise(dbInterest.interest_accrued)).toBe(ts.interestPaise)
+    expect(ts.interestPaise).toBeGreaterThan(0)
+    expect(dbInterest.days_overdue).toBe(45)
+  })
+
+  it('keeps the customer ledger append-only', async () => {
+    await expectError(db.query(`update public.customer_ledger_entries set debit = 0`), /append-only/)
+  })
+
+  it('enforces credit limits', async () => {
+    await expectError(
+      asUser(U.owner, (tx) => tx.query(`select public.create_sales_invoice($1::jsonb)`, [
+        JSON.stringify({ channel: 'wholesale', customer_id: ids.customer, is_credit_sale: true,
+          lines: [{ variant_id: ids.fabric, warehouse_id: ids.wh1, roll_id: ids.roll, quantity: 70, negotiated_price: 2000 }] }),
+      ])),
+      /Credit limit exceeded/,
+    )
+  })
+
+  it('cancels an invoice, restoring stock', async () => {
+    const before = await asUser(U.warehouse, (tx) => one<{ quantity: number }>(tx, 'select quantity from public.piece_stock where variant_id = $1', [ids.pieceItem]))
+    const invId = await asUser(U.cashier, (tx) =>
+      one<{ id: string }>(tx, `select public.create_sales_invoice($1::jsonb) as id`, [
+        JSON.stringify({ channel: 'retail', lines: [{ variant_id: ids.pieceItem, warehouse_id: ids.wh1, quantity: 2 }] }),
+      ]))
+    await expectError(asUser(U.cashier, (tx) => tx.query(`select public.cancel_sales_invoice($1, 'test')`, [invId.id])), /sales.cancel/)
+    await asUser(U.owner, (tx) => tx.query(`select public.cancel_sales_invoice($1, 'Test cancellation')`, [invId.id]))
+    const after = await asUser(U.warehouse, (tx) => one<{ quantity: number }>(tx, 'select quantity from public.piece_stock where variant_id = $1', [ids.pieceItem]))
+    expect(after.quantity).toBe(before.quantity)
+  })
+})
+
+describe('transfers and adjustments', () => {
+  it('transfers a roll and pieces between warehouses', async () => {
+    await asUser(U.warehouse, (tx) =>
+      tx.query(`select public.transfer_stock($1, $2, array[$3]::uuid[], $4::jsonb, 'test')`, [
+        ids.wh1, ids.wh2, ids.roll, JSON.stringify([{ variant_id: ids.pieceItem, quantity: 2 }]),
+      ]))
+    const levels = await asUser(U.warehouse, (tx) =>
+      rows<{ warehouse_id: string; uom_kind: string; quantity: string }>(tx,
+        'select warehouse_id, uom_kind, quantity::text from public.stock_levels order by uom_kind, warehouse_id'))
+    const wh2 = levels.filter((l) => l.warehouse_id === ids.wh2)
+    expect(wh2.map((l) => l.uom_kind).sort()).toEqual(['meter', 'piece'])
+  })
+
+  it('records damage and stock counts with mandatory reasons', async () => {
+    await expectError(asUser(U.warehouse, (tx) => tx.query(`select public.record_roll_damage($1, 1, '')`, [ids.roll])), /reason/)
+    const r = await asUser(U.warehouse, (tx) =>
+      one<{ remaining_length: string }>(tx, `select remaining_length from public.record_roll_damage($1, 1.5, 'Test water damage')`, [ids.roll]))
+    expect(Number(r.remaining_length)).toBeGreaterThan(0)
+    const q = await asUser(U.warehouse, (tx) =>
+      one<{ q: number }>(tx, `select public.adjust_piece_stock($1, $2, 1, 'Test count') as q`, [ids.pieceItem, ids.wh2]))
+    expect(q.q).toBe(1)
+  })
+
+  it('classifies short rolls as remnants using the configured threshold', async () => {
+    const remaining = await asUser(U.warehouse, (tx) => one<{ r: string }>(tx, 'select remaining_length::text as r from public.rolls where id = $1', [ids.roll]))
+    const r = await asUser(U.warehouse, (tx) =>
+      one<{ status: string }>(tx, `select status from public.adjust_roll_length($1, 1.5, 'Test re-measure')`, [ids.roll]))
+    expect(Number(remaining.r)).toBeGreaterThan(1.5)
+    expect(r.status).toBe('remnant')
+  })
+
+  it('reconciles roll balances with the movement journal', async () => {
+    const check = await asUser(U.warehouse, (tx) =>
+      one<{ journal: string; remaining: string }>(tx,
+        `select (select sum(quantity_delta) from public.stock_movements where roll_id = r.id and movement_type not in ('transfer_out', 'transfer_in'))::text as journal,
+                r.remaining_length::text as remaining
+           from public.rolls r where r.id = $1`, [ids.roll]))
+    expect(Number(check.journal)).toBe(Number(check.remaining))
+  })
+})
