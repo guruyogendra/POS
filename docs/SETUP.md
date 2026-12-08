@@ -11,6 +11,15 @@
    tick "Auto confirm").
 6. `npm run dev` → http://localhost:5173 and sign in.
 
+### Development preview (no Supabase needed)
+
+`npm run dev:preview` runs the app against the **real migrations** inside the browser (PGlite, stored in
+IndexedDB) with clearly labelled sample data. You pick a role on the login page instead of entering a password.
+It exists only on the dev server: production builds never include it. Use "Reset preview data" in the
+yellow banner to start over. Nothing in the preview is real business data.
+
+For the real hosted setup, follow [TOMORROW_SUPABASE_SETUP.md](../TOMORROW_SUPABASE_SETUP.md).
+
 ### Windows note: Smart App Control
 
 The toolchain is chosen to work with Windows **Smart App Control kept ON**: Vite 7 with
