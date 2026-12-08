@@ -288,7 +288,7 @@ describe('sales, payments and credit', () => {
       roundOffToRupee: true,
     })
     const paise = (v: string) => rupeesToPaise(v)
-    expect(inv.invoice_number).toMatch(/^T\/\d{4}-\d{2}\/00001$/)
+    expect(inv.invoice_number).toMatch(/^T\/\d{2}-\d{2}\/00001$/) // short FY label keeps numbers ≤ 16 chars
     expect(inv.supply_type).toBe('intra_state')
     expect({
       gross: paise(inv.gross_amount!), discount: paise(inv.discount_amount!), taxable: paise(inv.taxable_amount!),
@@ -497,5 +497,73 @@ describe('transfers and adjustments', () => {
                 r.remaining_length::text as remaining
            from public.rolls r where r.id = $1`, [ids.roll]))
     expect(Number(check.journal)).toBe(Number(check.remaining))
+  })
+})
+
+describe('product save RPC and UI views', () => {
+  const payload = (overrides: Record<string, unknown> = {}, variantOverrides: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      code: 'TSAVE',
+      name: 'Test Saved Product',
+      category_id: ids.category,
+      unit_id: ids.meterUnit,
+      tax_rate_id: ids.tax,
+      variants: [{ sku: 'TSAVE-1', retail_price: 100, wholesale_price: 90, ...variantOverrides }],
+      ...overrides,
+    })
+
+  it('creates a product with variants and prices atomically', async () => {
+    await asUser(U.owner, async (tx) => {
+      ids.category = (await one<{ id: string }>(tx, `select id from public.product_categories where name = 'Linen'`)).id
+      ids.meterUnit = (await one<{ id: string }>(tx, `select id from public.units where code = 'meter'`)).id
+    })
+    ids.saved = (await asUser(U.owner, (tx) => one<{ id: string }>(tx, 'select public.save_product($1::jsonb) as id', [payload()]))).id
+    const v = await asUser(U.cashier, (tx) =>
+      one<{ sku: string; retail_price: number; wholesale_price: number; stock_quantity: number }>(
+        tx, `select sku, retail_price::float8 as retail_price, wholesale_price::float8 as wholesale_price, stock_quantity::float8 as stock_quantity
+               from public.variant_stock where product_id = $1`, [ids.saved]))
+    expect(v).toEqual({ sku: 'TSAVE-1', retail_price: 100, wholesale_price: 90, stock_quantity: 0 })
+  })
+
+  it('updates a product, keeps price history and needs pricing.manage only for price changes', async () => {
+    const variant = await asUser(U.owner, (tx) => one<{ id: string }>(tx, 'select id from public.product_variants where product_id = $1', [ids.saved]))
+    await asUser(U.owner, (tx) =>
+      tx.query('select public.save_product($1::jsonb)', [payload({ id: ids.saved, name: 'Renamed' }, { id: variant.id, retail_price: 110 })]))
+    const prices = await asUser(U.owner, (tx) =>
+      rows<{ price: string }>(tx, `select price from public.product_prices where variant_id = $1 and tier = 'retail' order by created_at`, [variant.id]))
+    expect(prices.map((p) => p.price)).toEqual(['100.00', '110.00'])
+
+    // A manager role without pricing.manage does not exist by default, so simulate it:
+    await db.query(`delete from public.role_permissions where role = 'manager' and permission_code = 'pricing.manage'`)
+    await createAuthUser(db, '00000000-0000-4000-8000-000000000006', 'manager@example.test')
+    await asUser(U.owner, (tx) => tx.query(`select public.add_staff_member('manager@example.test', 'Test Manager', 'manager')`))
+    const mgr = '00000000-0000-4000-8000-000000000006'
+    await asUser(mgr, (tx) =>
+      tx.query('select public.save_product($1::jsonb)', [payload({ id: ids.saved, name: 'Renamed Again' }, { id: variant.id, retail_price: 110 })]))
+    await expectError(
+      asUser(mgr, (tx) =>
+        tx.query('select public.save_product($1::jsonb)', [payload({ id: ids.saved }, { id: variant.id, retail_price: 120 })])),
+      /pricing.manage/,
+    )
+    const name = await asUser(U.owner, (tx) => one<{ name: string }>(tx, 'select name from public.products where id = $1', [ids.saved]))
+    expect(name.name).toBe('Renamed Again') // failed call rolled back entirely
+    await db.query(`insert into public.role_permissions (role, permission_code) values ('manager', 'pricing.manage')`)
+  })
+
+  it('rejects products without variants and cashier saves', async () => {
+    await expectError(asUser(U.owner, (tx) => tx.query('select public.save_product($1::jsonb)', [payload({ variants: [] })])), /at least one variant/)
+    await expectError(asUser(U.cashier, (tx) => tx.query('select public.save_product($1::jsonb)', [payload({ code: 'X2' }, { sku: 'X2-1' })])), /catalog.manage/)
+  })
+
+  it('exposes RLS-filtered detail views', async () => {
+    const rollsForCashier = await asUser(U.cashier, (tx) => rows(tx, 'select * from public.roll_details'))
+    expect(rollsForCashier.length).toBeGreaterThan(0) // cashier has inventory.view
+    const rollsForOutsider = await asUser(U.outsider, (tx) => rows(tx, 'select * from public.roll_details'))
+    expect(rollsForOutsider).toEqual([])
+    const movements = await asUser(U.warehouse, (tx) => rows<{ movement_type: string }>(tx, 'select movement_type from public.stock_movement_details'))
+    expect(movements.length).toBeGreaterThan(5)
+    const staff = await asUser(U.owner, (tx) => rows<{ email: string }>(tx, 'select email from public.list_staff()'))
+    expect(staff.map((s) => s.email)).toContain('cashier@example.test')
+    await expectError(asUser(U.cashier, (tx) => tx.query('select * from public.list_staff()')), /users.view/)
   })
 })

@@ -11,7 +11,7 @@ import {
   simpleInterest,
 } from './credit'
 import { addDays, daysBetween, parseIsoDate } from './dates'
-import { financialYearLabel, financialYearRange, formatInvoiceNumber } from './financial-year'
+import { financialYearLabel, financialYearRange, formatInvoiceNumber, shortFinancialYearLabel } from './financial-year'
 import { buildLedger } from './ledger'
 
 const DEFAULTS = { creditDays: 90, annualInterestBp: 1800, graceDays: 0 }
@@ -220,6 +220,15 @@ describe('financial year and invoice numbering', () => {
     expect(financialYearLabel('2026-04-01')).toBe('2026-27')
     expect(financialYearLabel('2026-12-09', 1)).toBe('2026')
     expect(financialYearRange('2026-27')).toEqual({ start: '2026-04-01', end: '2027-03-31' })
+  })
+
+  it('uses short FY labels so default invoice numbers fit 16 characters', () => {
+    expect(shortFinancialYearLabel('2026-27')).toBe('26-27')
+    expect(shortFinancialYearLabel('2026')).toBe('2026')
+    const defaults = { prefix: 'INV', padding: 5, includeFinancialYear: true, separator: '/' }
+    expect(formatInvoiceNumber(defaults, 1, shortFinancialYearLabel('2026-27'))).toBe('INV/26-27/00001')
+    expect(formatInvoiceNumber(defaults, 999_999, shortFinancialYearLabel('2026-27'))).toBe('INV/26-27/999999')
+    expect(() => formatInvoiceNumber(defaults, 1, '2026-27')).toThrow(/16/)
   })
 
   it('formats invoice numbers within GST limits', () => {

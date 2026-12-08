@@ -38,7 +38,13 @@ create table public.business_settings (
   -- Inventory
   remnant_threshold_meters numeric(12, 3) check (remnant_threshold_meters > 0),
   updated_at timestamptz not null default now(),
-  updated_by uuid references auth.users (id) on delete set null
+  updated_by uuid references auth.users (id) on delete set null,
+  -- GST invoice numbers are limited to 16 characters. Invoice numbers use the
+  -- short FY label ("26-27", 5 chars), so: prefix + sep + [fy + sep] + padding ≤ 16.
+  constraint business_settings_invoice_number_fits check (
+    length(invoice_prefix) + 1 + invoice_number_padding
+      + case when invoice_include_financial_year then 6 else 0 end <= 16
+  )
 );
 create trigger business_settings_updated_at before update on public.business_settings
   for each row execute function app.set_updated_at();
@@ -134,6 +140,19 @@ as $$
   end
 $$;
 
+-- Short FY label used inside invoice numbers: '2026-27' → '26-27'; '2026' stays '2026'.
+create or replace function app.short_financial_year_label(p_label text)
+returns text
+language sql
+immutable
+set search_path = ''
+as $$
+  select case
+    when p_label ~ '^[0-9]{4}-[0-9]{2}$' then right(split_part(p_label, '-', 1), 2) || '-' || split_part(p_label, '-', 2)
+    else p_label
+  end
+$$;
+
 -- Allocates the next invoice number atomically (row lock on the series).
 -- Mirrors formatInvoiceNumber() in src/domain/financial-year.ts.
 create or replace function app.next_invoice_number(p_org uuid, p_store uuid, p_invoice_date date)
@@ -163,7 +182,7 @@ begin
   v_number := concat_ws(
     s.invoice_separator,
     s.invoice_prefix,
-    case when s.invoice_include_financial_year then v_fy end,
+    case when s.invoice_include_financial_year then app.short_financial_year_label(v_fy) end,
     lpad(v_seq::text, s.invoice_number_padding, '0')
   );
   if length(v_number) > 16 then

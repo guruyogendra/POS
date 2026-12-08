@@ -44,3 +44,8 @@ export function formatInvoiceNumber(format: InvoiceNumberFormat, sequence: numbe
   assert(/^[A-Za-z0-9/-]+$/.test(value), 'INVOICE_NUMBER_CHARS', 'Invoice number may only contain letters, digits, "-" and "/"')
   return value
 }
+
+/** Short FY label used inside invoice numbers ("2026-27" → "26-27"); mirrors app.short_financial_year_label(). */
+export function shortFinancialYearLabel(label: string): string {
+  return /^\d{4}-\d{2}$/.test(label) ? `${label.slice(2, 4)}-${label.slice(5)}` : label
+}

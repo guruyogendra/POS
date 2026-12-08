@@ -1981,6 +1981,18 @@ export type Database = {
       }
     }
     Views: {
+      allocation_details: {
+        Row: {
+          id: string | null
+          organization_id: string | null
+          payment_id: string | null
+          invoice_id: string | null
+          amount: number | null
+          payment_date: string | null
+          method: Database["public"]["Enums"]["payment_method"] | null
+        }
+        Relationships: []
+      }
       customer_balances: {
         Row: {
           customer_id: string | null
@@ -2008,6 +2020,65 @@ export type Database = {
         }
         Relationships: []
       }
+      payment_details: {
+        Row: {
+          id: string | null
+          organization_id: string | null
+          customer_id: string | null
+          invoice_id: string | null
+          method: Database["public"]["Enums"]["payment_method"] | null
+          amount: number | null
+          payment_date: string | null
+          status: Database["public"]["Enums"]["payment_status"] | null
+          reference: string | null
+          evidence: Database["public"]["Enums"]["payment_evidence"] | null
+          gateway_payload: Json | null
+          notes: string | null
+          recorded_by: string | null
+          recorded_at: string | null
+          verified_by: string | null
+          verified_at: string | null
+          rejection_reason: string | null
+          customer_name: string | null
+          invoice_number: string | null
+        }
+        Relationships: []
+      }
+      roll_details: {
+        Row: {
+          id: string | null
+          organization_id: string | null
+          roll_code: string | null
+          variant_id: string | null
+          sku: string | null
+          product_name: string | null
+          warehouse_id: string | null
+          warehouse_name: string | null
+          location_id: string | null
+          location_code: string | null
+          original_length: number | null
+          remaining_length: number | null
+          status: Database["public"]["Enums"]["roll_status"] | null
+          supplier_id: string | null
+          purchase_reference: string | null
+          received_at: string | null
+        }
+        Relationships: []
+      }
+      stock_level_details: {
+        Row: {
+          organization_id: string | null
+          variant_id: string | null
+          warehouse_id: string | null
+          uom_kind: Database["public"]["Enums"]["uom_kind"] | null
+          quantity: number | null
+          roll_count: number | null
+          sku: string | null
+          product_name: string | null
+          warehouse_name: string | null
+        }
+        Relationships: []
+      }
       stock_levels: {
         Row: {
           organization_id: string | null
@@ -2016,6 +2087,27 @@ export type Database = {
           uom_kind: Database["public"]["Enums"]["uom_kind"] | null
           quantity: number | null
           roll_count: number | null
+        }
+        Relationships: []
+      }
+      stock_movement_details: {
+        Row: {
+          id: number | null
+          organization_id: string | null
+          movement_type: Database["public"]["Enums"]["stock_movement_type"] | null
+          variant_id: string | null
+          sku: string | null
+          product_name: string | null
+          warehouse_id: string | null
+          warehouse_name: string | null
+          roll_id: string | null
+          roll_code: string | null
+          quantity_delta: number | null
+          balance_after: number | null
+          reference_type: string | null
+          reference_id: string | null
+          reason: string | null
+          created_at: string | null
         }
         Relationships: []
       }
@@ -2045,6 +2137,37 @@ export type Database = {
           retail_min_price: number | null
           wholesale_price: number | null
           wholesale_min_price: number | null
+        }
+        Relationships: []
+      }
+      variant_stock: {
+        Row: {
+          variant_id: string | null
+          organization_id: string | null
+          sku: string | null
+          barcode: string | null
+          variant_is_active: boolean | null
+          product_id: string | null
+          product_code: string | null
+          product_name: string | null
+          product_is_active: boolean | null
+          category_id: string | null
+          category_name: string | null
+          unit_code: string | null
+          uom_kind: Database["public"]["Enums"]["uom_kind"] | null
+          hsn_code: string | null
+          gst_rate: number | null
+          fabric_count: string | null
+          colour: string | null
+          width: string | null
+          design: string | null
+          quality: string | null
+          retail_price: number | null
+          retail_min_price: number | null
+          wholesale_price: number | null
+          wholesale_min_price: number | null
+          stock_quantity: number | null
+          roll_count: number | null
         }
         Relationships: []
       }
@@ -2119,6 +2242,18 @@ export type Database = {
         }
         Returns: string
       }
+      list_staff: {
+        Args: never
+        Returns: {
+          user_id: string
+          email: string
+          full_name: string
+          phone: string
+          role: Database["public"]["Enums"]["app_role"]
+          is_active: boolean
+          created_at: string
+        }[]
+      }
       my_permissions: {
         Args: never
         Returns: string[]
@@ -2182,6 +2317,12 @@ export type Database = {
           p_reason: string
         }
         Returns: undefined
+      }
+      save_product: {
+        Args: {
+          p_payload: Json
+        }
+        Returns: string
       }
       set_variant_price: {
         Args: {
