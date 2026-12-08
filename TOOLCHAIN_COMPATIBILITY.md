@@ -140,3 +140,16 @@ which isn't installed, and no hosted project is configured yet.
 
 The previous Vite 8 configuration (`package.json`, `package-lock.json`, `.oxlintrc.json`, `vite.config.ts`) was backed up
 outside the project before the change. `vite.config.ts` wasn't modified.
+
+## 10. Additions on 2026-12-09 (overnight build)
+
+| Added | Native binaries? | Smart App Control |
+| --- | --- | --- |
+| `vitest` 5.1.2 (test runner, runs on Vite 7) | none new | ✅ works |
+| `@electric-sql/pglite` 0.6.3 (PostgreSQL compiled to WebAssembly; used for SQL tests, type generation and the dev preview) | none (WASM) | ✅ works |
+| Headless Microsoft Edge via the DevTools Protocol (`scripts/ui-smoke/cdp.mjs`, Node built-in WebSocket) for UI smoke tests | uses the preinstalled, Microsoft-signed Edge | ✅ works |
+| shadcn/ui components (dialog, select, table, tabs, …) | none | ✅ |
+
+`find node_modules -name "*.node" -o -name "*.exe"` still lists only esbuild, Tailwind Oxide, lightningcss and
+the Supabase CLI (all reputation-allowed, see §5). Docker is still not required: `supabase db push` and
+`supabase gen types --linked` talk to the hosted project directly.
