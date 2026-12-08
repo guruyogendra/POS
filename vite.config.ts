@@ -11,4 +11,8 @@ export default defineConfig({
       '@': path.resolve(import.meta.dirname, './src'),
     },
   },
+  // PGlite (dev preview only) ships its own WASM; let Vite serve it untouched.
+  optimizeDeps: {
+    exclude: ['@electric-sql/pglite'],
+  },
 })

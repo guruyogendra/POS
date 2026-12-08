@@ -143,6 +143,7 @@ export interface CatalogItem {
 
 export interface CatalogFilters {
   search?: string
+  productId?: string
   categoryId?: string
   uom?: UomKind
   includeInactive?: boolean

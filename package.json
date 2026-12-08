@@ -18,7 +18,8 @@
     "test:watch": "vitest",
     "db:types:local": "node scripts/gen-db-types.ts",
     "db:push": "supabase db push",
-    "test:db": "vitest run supabase/tests"
+    "test:db": "vitest run supabase/tests",
+    "dev:preview": "vite --mode devpreview"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",

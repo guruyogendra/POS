@@ -1,22 +1,28 @@
-import { createBrowserRouter } from 'react-router'
+import { createBrowserRouter, type RouteObject } from 'react-router'
 
 import { ModulePlaceholder } from '@/components/common/ModulePlaceholder'
 import { AppShell } from '@/components/layout/AppShell'
 import { NAV_ITEMS } from '@/config/navigation'
 import { LoginPage } from '@/features/auth/LoginPage'
 import { RequireAuth } from '@/features/auth/RequireAuth'
+import { SetupPage } from '@/features/auth/SetupPage'
+import { customerRoutes } from '@/features/customers/routes'
 import { DashboardPage } from '@/features/dashboard/DashboardPage'
+import { inventoryRoutes } from '@/features/inventory/routes'
+import { productRoutes } from '@/features/products/routes'
+import { ProfilePage } from '@/features/profile/ProfilePage'
+import { salesRoutes } from '@/features/sales/routes'
+import { settingsRoutes } from '@/features/settings/routes'
 import { NotFoundPage } from '@/pages/NotFoundPage'
 
-// Modules not yet implemented render a placeholder. Replace each entry with the
-// real feature route (lazy-loaded) as it is built.
-const placeholderRoutes = NAV_ITEMS.filter((item) => item.path !== '/').map((item) => ({
-  path: item.path,
+const plannedRoutes: RouteObject[] = NAV_ITEMS.filter((i) => i.planned).map((item) => ({
+  path: item.path.slice(1),
   element: <ModulePlaceholder item={item} />,
 }))
 
 export const router = createBrowserRouter([
   { path: '/login', element: <LoginPage /> },
+  { path: '/setup', element: <SetupPage /> },
   {
     element: <RequireAuth />,
     children: [
@@ -24,7 +30,13 @@ export const router = createBrowserRouter([
         element: <AppShell />,
         children: [
           { index: true, element: <DashboardPage /> },
-          ...placeholderRoutes,
+          { path: 'profile', element: <ProfilePage /> },
+          ...salesRoutes,
+          ...productRoutes,
+          ...inventoryRoutes,
+          ...customerRoutes,
+          ...settingsRoutes,
+          ...plannedRoutes,
           { path: '*', element: <NotFoundPage /> },
         ],
       },

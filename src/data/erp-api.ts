@@ -389,6 +389,7 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
     async listItems(filters: CatalogFilters = {}): Promise<CatalogItem[]> {
       const f: Filter<RowOf<'variant_stock'>>[] = []
       if (filters.categoryId) f.push({ col: 'category_id', op: 'eq', value: filters.categoryId })
+      if (filters.productId) f.push({ col: 'product_id', op: 'eq', value: filters.productId })
       if (filters.uom) f.push({ col: 'uom_kind', op: 'eq', value: filters.uom })
       if (!filters.includeInactive) {
         f.push({ col: 'variant_is_active', op: 'eq', value: true })

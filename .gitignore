@@ -27,6 +27,7 @@ dist-ssr
 .env
 .env.*
 !.env.example
+!.env.devpreview
 
 # Supabase local state
 supabase/.temp
