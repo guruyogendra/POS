@@ -216,6 +216,13 @@ function mapInvoiceSummary(r: RowOf<'invoice_balances'>): InvoiceSummary {
 // API
 // ---------------------------------------------------------------------------
 export function createErpApi(db: DbPort, auth: AuthPort) {
+  /** Updates and fails loudly when RLS (or a missing row) means nothing was changed. */
+  const updateOrFail: DbPort['update'] = async (table, patch, match) => {
+    const rows = await db.update(table, patch, match)
+    if (rows.length === 0) throw new AppError('Not saved: the record was not found or you do not have permission to change it.', '42501')
+    return rows
+  }
+
   const profile = {
     async load(): Promise<Profile | null> {
       const session = await auth.getSession()
@@ -243,7 +250,7 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
       await db.rpc('bootstrap_organization', { p_organization_name: organizationName, p_owner_full_name: ownerFullName })
     },
     async updateOwn(userId: string, input: { fullName: string; phone: string | null }): Promise<void> {
-      await db.update('profiles', { full_name: input.fullName.trim(), phone: blank(input.phone) }, { id: userId })
+      await updateOrFail('profiles', { full_name: input.fullName.trim(), phone: blank(input.phone) }, { id: userId })
     },
   }
 
@@ -314,7 +321,7 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
     },
     async saveTaxRate(organizationId: string, input: Omit<TaxRate, 'id'> & { id?: string }): Promise<void> {
       const row = { name: input.name.trim(), rate: input.ratePercent, is_active: input.isActive }
-      if (input.id) await db.update('tax_rates', row, { id: input.id })
+      if (input.id) await updateOrFail('tax_rates', row, { id: input.id })
       else await db.insert('tax_rates', { ...row, organization_id: organizationId })
     },
     async listDiscountLimits(): Promise<DiscountLimit[]> {
@@ -353,7 +360,7 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
         sort_order: input.sortOrder,
         is_active: input.isActive,
       }
-      if (input.id) await db.update('product_categories', row, { id: input.id })
+      if (input.id) await updateOrFail('product_categories', row, { id: input.id })
       else await db.insert('product_categories', { ...row, organization_id: organizationId })
     },
     async listFabricCounts(): Promise<FabricCount[]> {
@@ -362,7 +369,7 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
     },
     async saveFabricCount(organizationId: string, input: Omit<FabricCount, 'id'> & { id?: string }): Promise<void> {
       const row = { label: input.label.trim(), description: blank(input.description), sort_order: input.sortOrder, is_active: input.isActive }
-      if (input.id) await db.update('fabric_counts', row, { id: input.id })
+      if (input.id) await updateOrFail('fabric_counts', row, { id: input.id })
       else await db.insert('fabric_counts', { ...row, organization_id: organizationId })
     },
     async listAttributes(attribute?: AttributeKind): Promise<AttributeValue[]> {
@@ -374,7 +381,7 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
     },
     async saveAttribute(organizationId: string, input: Omit<AttributeValue, 'id'> & { id?: string }): Promise<void> {
       const row = { attribute: input.attribute, value: input.value.trim(), sort_order: input.sortOrder, is_active: input.isActive }
-      if (input.id) await db.update('attribute_values', row, { id: input.id })
+      if (input.id) await updateOrFail('attribute_values', row, { id: input.id })
       else await db.insert('attribute_values', { ...row, organization_id: organizationId })
     },
     async listHsnCodes(): Promise<HsnCode[]> {
@@ -383,7 +390,7 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
     },
     async saveHsnCode(organizationId: string, input: Omit<HsnCode, 'id'> & { id?: string }): Promise<void> {
       const row = { code: input.code.trim(), description: blank(input.description), default_tax_rate_id: input.defaultTaxRateId }
-      if (input.id) await db.update('hsn_codes', row, { id: input.id })
+      if (input.id) await updateOrFail('hsn_codes', row, { id: input.id })
       else await db.insert('hsn_codes', { ...row, organization_id: organizationId })
     },
     async listItems(filters: CatalogFilters = {}): Promise<CatalogItem[]> {
@@ -518,7 +525,7 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
         discount_percent: input.discountPercent,
         is_active: input.isActive,
       }
-      if (input.id) await db.update('bulk_discount_rules', row, { id: input.id })
+      if (input.id) await updateOrFail('bulk_discount_rules', row, { id: input.id })
       else await db.insert('bulk_discount_rules', { ...row, organization_id: organizationId })
     },
   }
@@ -615,7 +622,7 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
       return rows.map(mapSupplier)
     },
     async save(organizationId: string, input: SupplierInput): Promise<void> {
-      if (input.id) await db.update('suppliers', supplierRow(input), { id: input.id })
+      if (input.id) await updateOrFail('suppliers', supplierRow(input), { id: input.id })
       else await db.insert('suppliers', { ...supplierRow(input), organization_id: organizationId })
     },
   }
@@ -627,7 +634,7 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
     },
     async save(organizationId: string, input: WarehouseInput): Promise<void> {
       const row = { code: input.code.trim().toUpperCase(), name: input.name.trim(), address: blank(input.address), is_active: input.isActive }
-      if (input.id) await db.update('warehouses', row, { id: input.id })
+      if (input.id) await updateOrFail('warehouses', row, { id: input.id })
       else await db.insert('warehouses', { ...row, organization_id: organizationId })
     },
   }

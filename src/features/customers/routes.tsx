@@ -1,13 +1,43 @@
 import type { RouteObject } from 'react-router'
 
-import { ModulePlaceholder } from '@/components/common/ModulePlaceholder'
-import { NAV_ITEMS } from '@/config/navigation'
+import { RequirePermission } from '@/features/auth/RequirePermission'
 
-const item = (path: string) => NAV_ITEMS.find((i) => i.path === path)!
+import { CreditOverviewPage } from './CreditOverviewPage'
+import { CustomerDetailPage } from './CustomerDetailPage'
+import { CustomersPage } from './CustomersPage'
+import { PaymentsPage } from './PaymentsPage'
 
-// Placeholder — replaced by the customers/credit/payments feature implementation.
 export const customerRoutes: RouteObject[] = [
-  { path: 'customers', element: <ModulePlaceholder item={item('/customers')} /> },
-  { path: 'credit', element: <ModulePlaceholder item={item('/credit')} /> },
-  { path: 'payments', element: <ModulePlaceholder item={item('/payments')} /> },
+  {
+    path: 'customers',
+    element: (
+      <RequirePermission anyOf={['customers.view']}>
+        <CustomersPage />
+      </RequirePermission>
+    ),
+  },
+  {
+    path: 'customers/:customerId',
+    element: (
+      <RequirePermission anyOf={['customers.view']}>
+        <CustomerDetailPage />
+      </RequirePermission>
+    ),
+  },
+  {
+    path: 'credit',
+    element: (
+      <RequirePermission anyOf={['credit.view']}>
+        <CreditOverviewPage />
+      </RequirePermission>
+    ),
+  },
+  {
+    path: 'payments',
+    element: (
+      <RequirePermission anyOf={['payments.record', 'payments.verify', 'credit.view']}>
+        <PaymentsPage />
+      </RequirePermission>
+    ),
+  },
 ]

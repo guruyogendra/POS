@@ -141,6 +141,7 @@ describe('ERP API on PGlite (preview seed)', () => {
     const inv = await api.sales.getInvoice(invoiceId)
     expect(inv.lines[0]).toMatchObject({ quantity: 12, unitPrice: 900, taxableValue: 10800 })
     expect(inv.grandTotal).toBe(11340) // 10800 + sample 5%
+    expect(inv.invoiceNumber).toMatch(/^PRV\/\d{2}-\d{2}\/00003$/) // seed created 00001 and 00002
   })
 
   it('shows the seeded credit invoice and pending UPI payment to the accountant', async () => {

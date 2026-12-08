@@ -78,11 +78,24 @@ export async function createPreviewApi() {
 
   const db = new PGlite(dataDir, { extensions: { pg_trgm }, parsers: PREVIEW_PARSERS })
   await db.waitReady
-  const initialised = (await db.query<{ ok: boolean }>(`select to_regclass('public.organizations') is not null as ok`)).rows[0]?.ok
-  if (!initialised) {
+  const state = (
+    await db.query<{ has_schema: boolean; seeded: boolean }>(`
+      select to_regclass('public.organizations') is not null as has_schema,
+             to_regclass('preview_meta.seeded') is not null as seeded`)
+  ).rows[0]
+  if (state?.has_schema && !state.seeded) {
+    // A previous seed was interrupted (e.g. tab closed mid-way): start a fresh preview database.
+    await db.close()
+    resetPreviewData()
+    return new Promise<never>(() => undefined)
+  }
+  if (!state?.has_schema) {
     await db.exec(shimSql)
     for (const file of files) await db.exec(migrations[file]!)
     await seedPreviewData(db)
+    // Completion marker, written last, then flushed to IndexedDB.
+    await db.exec('create schema preview_meta; create table preview_meta.seeded (at timestamptz default now()); insert into preview_meta.seeded default values;')
+    await db.syncToFs()
   }
 
   const auth = createPreviewAuth()

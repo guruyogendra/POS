@@ -1,4 +1,5 @@
 export * from './allocation'
+export * from './amount-in-words'
 export * from './credit'
 export * from './dates'
 export * from './decimal'
