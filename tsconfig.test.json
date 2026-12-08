@@ -17,5 +17,5 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["supabase/tests/**/*.ts", "src/domain/**/*.ts"]
+  "include": ["supabase/tests/**/*.ts", "src/domain/**/*.ts", "scripts/**/*.ts"]
 }
