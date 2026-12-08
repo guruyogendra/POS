@@ -1,13 +1,34 @@
 import type { RouteObject } from 'react-router'
 
-import { ModulePlaceholder } from '@/components/common/ModulePlaceholder'
-import { NAV_ITEMS } from '@/config/navigation'
+import { RequirePermission } from '@/features/auth/RequirePermission'
 
-const item = (path: string) => NAV_ITEMS.find((i) => i.path === path)!
+import { InventoryPage } from './InventoryPage'
+import { SuppliersPage } from './SuppliersPage'
+import { WarehousesPage } from './WarehousesPage'
 
-// Placeholder — replaced by the inventory feature implementation.
 export const inventoryRoutes: RouteObject[] = [
-  { path: 'inventory', element: <ModulePlaceholder item={item('/inventory')} /> },
-  { path: 'warehouses', element: <ModulePlaceholder item={item('/warehouses')} /> },
-  { path: 'suppliers', element: <ModulePlaceholder item={item('/suppliers')} /> },
+  {
+    path: 'inventory',
+    element: (
+      <RequirePermission anyOf={['inventory.view']}>
+        <InventoryPage />
+      </RequirePermission>
+    ),
+  },
+  {
+    path: 'warehouses',
+    element: (
+      <RequirePermission anyOf={['inventory.view', 'warehouses.manage']}>
+        <WarehousesPage />
+      </RequirePermission>
+    ),
+  },
+  {
+    path: 'suppliers',
+    element: (
+      <RequirePermission anyOf={['suppliers.view']}>
+        <SuppliersPage />
+      </RequirePermission>
+    ),
+  },
 ]

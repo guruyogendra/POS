@@ -69,7 +69,7 @@ export function LoginPage() {
                   Sample data in your browser. No real authentication and no Supabase connection. Pick a role to explore.
                 </AlertDescription>
               </Alert>
-              {PREVIEW_LOGINS.map((u) => (
+              {(import.meta.env.DEV ? PREVIEW_LOGINS : []).map((u) => (
                 <Button key={u.email} variant="outline" className="justify-between" onClick={() => void onSubmit({ email: u.email, password: 'preview' })}>
                   <span>{ROLE_LABELS[u.role]}</span>
                   <span className="text-xs text-muted-foreground">{u.email}</span>
