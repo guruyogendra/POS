@@ -58,6 +58,8 @@ function CustomerForm({ customer, onDone, onCancel }: { customer: Customer | nul
   const orgId = useOrganizationId()
   const { can } = useAuth()
   const canManageCredit = can('credit.manage')
+  /** Wholesale customers are financial records hidden from cashiers (RLS, migration 0016). */
+  const canWholesaleCustomers = can('finance.view_wholesale')
   const settings = useBusinessSettings()
   const invalidate = useInvalidateCreditData()
 
@@ -111,7 +113,7 @@ function CustomerForm({ customer, onDone, onCancel }: { customer: Customer | nul
         <FormField label="Customer type" htmlFor="customerType" error={errors.customerType?.message}>
           <NativeSelect id="customerType" {...register('customerType')}>
             <option value="retail">Retail</option>
-            <option value="wholesale">Wholesale</option>
+            {canWholesaleCustomers && <option value="wholesale">Wholesale</option>}
           </NativeSelect>
         </FormField>
         <FormField label="Name *" htmlFor="name" error={errors.name?.message}>

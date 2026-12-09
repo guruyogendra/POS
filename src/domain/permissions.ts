@@ -49,6 +49,7 @@ export const PERMISSIONS = {
   'transfers.approve': 'Approve or reject stock transfers and make direct transfers',
   'sales.alternative_source': "Explicitly sell from the other channel's stock (e.g. wholesale from retail)",
   'costs.view': 'View purchase costs and inventory valuation',
+  'finance.view_wholesale': 'See wholesale invoices, payments, customer balances, credit and agreed prices',
 } as const
 
 export type Permission = keyof typeof PERMISSIONS
@@ -71,7 +72,7 @@ export const ROLE_PERMISSIONS: Record<AppRole, readonly Permission[]> = {
     'sales.create',
     'sales.negotiate_price',
     'payments.record',
-    'credit.view',
+    // No credit.view / finance.view_wholesale: cashiers see retail invoices, payments and customers only (enforced by RLS).
     'inventory.retail_locations',
   ],
   warehouse_staff: [
@@ -97,6 +98,7 @@ export const ROLE_PERMISSIONS: Record<AppRole, readonly Permission[]> = {
     'reports.view',
     'inventory.all_locations',
     'costs.view',
+    'finance.view_wholesale',
   ],
 }
 

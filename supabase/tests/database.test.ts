@@ -372,7 +372,8 @@ describe('sales, payments and credit', () => {
     expect(header.interest_rate).toBe('18.00')
     expect(header.grand_total).toBe('2205.00') // 10 m × 210 = 2100 + 5% test rate
 
-    const payId = await asUser(U.cashier, (tx) =>
+    // Wholesale payments are recorded by finance staff (cashiers cannot see wholesale invoices — migration 0016).
+    const payId = await asUser(U.accountant, (tx) =>
       one<{ id: string }>(tx, `select public.record_payment('upi', 1000, $1, $2, 'TEST-REF') as id`, [ids.customer, inv.id]))
     const pending = await asUser(U.accountant, (tx) =>
       one<{ status: string; balance: string }>(tx,
@@ -396,7 +397,7 @@ describe('sales, payments and credit', () => {
   })
 
   it('confirms gateway payments only via the service role, idempotently and amount-checked', async () => {
-    const payId = await asUser(U.cashier, (tx) =>
+    const payId = await asUser(U.accountant, (tx) =>
       one<{ id: string }>(tx, `select public.record_payment('upi', 5, $1, $2) as id`, [ids.customer, ids.creditInvoice]))
     await expectError(
       as(db, 'service_role', null, (tx) => tx.query(`select public.confirm_gateway_payment($1, 'GW-1', 6, '{}'::jsonb)`, [payId.id])),
@@ -408,8 +409,8 @@ describe('sales, payments and credit', () => {
     expect(p).toEqual({ status: 'confirmed', evidence: 'gateway_webhook' })
   })
 
-  it('confirms cash immediately (cashier-attested) and allocates it', async () => {
-    const payId = await asUser(U.cashier, (tx) =>
+  it('confirms cash immediately (attested by the recorder) and allocates it', async () => {
+    const payId = await asUser(U.owner, (tx) =>
       one<{ id: string }>(tx, `select public.record_payment('cash', 200, $1) as id`, [ids.customer]))
     const alloc = await asUser(U.accountant, (tx) =>
       rows<{ amount: string }>(tx, 'select amount from public.payment_allocations where payment_id = $1', [payId.id]))
@@ -1019,5 +1020,101 @@ describe('retail / wholesale GST billing (migration 0015)', () => {
       'select old_tax_rate_id, new_tax_rate_id from public.product_tax_history where product_id = $1 order by id', [t.productnoHsn]))
     expect(h).toEqual([{ old_tax_rate_id: null, new_tax_rate_id: t.ratenoHsn }, { old_tax_rate_id: t.ratenoHsn, new_tax_rate_id: t.ratep12 }])
     expect(await asUser(U.outsider, (tx) => rows(tx, 'select * from public.product_tax_history'))).toEqual([])
+  })
+})
+
+describe('wholesale financial isolation (migration 0016)', () => {
+  // Uses the wholesale credit invoice, wholesale customer and retail invoices created above. SYNTHETIC TEST DATA.
+  it('shows cashiers retail invoices only — never wholesale invoices, lines, payments or balances', async () => {
+    const channels = await asUser(U.cashier, (tx) => rows<{ channel: string }>(tx, 'select distinct channel::text as channel from public.sales_invoices'))
+    expect(channels).toEqual([{ channel: 'retail' }])
+    expect(await asUser(U.cashier, (tx) => rows(tx, 'select * from public.sales_invoices where id = $1', [ids.creditInvoice]))).toEqual([])
+    expect(await asUser(U.cashier, (tx) => rows(tx, 'select * from public.sales_invoice_lines where invoice_id = $1', [ids.creditInvoice]))).toEqual([])
+    expect(await asUser(U.cashier, (tx) => rows(tx, 'select * from public.invoice_balances where invoice_id = $1', [ids.creditInvoice]))).toEqual([])
+    expect(await asUser(U.cashier, (tx) => rows(tx, 'select * from public.payments where invoice_id = $1', [ids.creditInvoice]))).toEqual([])
+    expect(await asUser(U.cashier, (tx) => rows(tx, 'select * from public.payment_allocations where invoice_id = $1', [ids.creditInvoice]))).toEqual([])
+    expect(await asUser(U.cashier, (tx) => rows(tx, 'select * from public.payment_details where invoice_id = $1', [ids.creditInvoice]))).toEqual([])
+    // No credit outstanding of any kind: wholesale invoices are invisible and the ledger needs credit.view.
+    const open = await asUser(U.cashier, (tx) =>
+      one<{ n: number; total: string | null }>(tx, `select count(*)::int as n, sum(outstanding)::text as total from public.invoice_balances where is_credit_sale and status = 'issued'`))
+    expect(open).toEqual({ n: 0, total: null })
+    expect(await asUser(U.cashier, (tx) => rows(tx, 'select * from public.customer_ledger_entries'))).toEqual([])
+    await expectError(asUser(U.cashier, (tx) => tx.query('select * from public.calculate_invoice_interest($1)', [ids.creditInvoice])), /credit.view/)
+  })
+
+  it('hides wholesale customers and their agreed prices from cashiers', async () => {
+    expect(await asUser(U.cashier, (tx) => rows(tx, 'select * from public.customers where id = $1', [ids.customer]))).toEqual([])
+    const types = await asUser(U.cashier, (tx) => rows<{ t: string }>(tx, 'select distinct customer_type::text as t from public.customers'))
+    expect(types.every((r) => r.t === 'retail')).toBe(true)
+    expect(await asUser(U.cashier, (tx) => rows(tx, 'select * from public.customer_balances where customer_id = $1', [ids.customer]))).toEqual([])
+    await asUser(U.owner, (tx) => tx.query(
+      `insert into public.customer_prices (organization_id, customer_id, variant_id, price) values ($1, $2, $3, 99) on conflict do nothing`,
+      [ids.org, ids.customer, ids.pieceItem]))
+    expect(await asUser(U.cashier, (tx) => rows(tx, 'select * from public.customer_prices where customer_id = $1', [ids.customer]))).toEqual([])
+    expect((await asUser(U.owner, (tx) => rows(tx, 'select * from public.customer_prices where customer_id = $1', [ids.customer]))).length).toBe(1)
+    await expectError(
+      asUser(U.cashier, (tx) => tx.query(`insert into public.customers (organization_id, name, customer_type) values ($1, 'Test W', 'wholesale')`, [ids.org])),
+      /row-level security/,
+    )
+    const r = await asUser(U.cashier, (tx) => tx.query(`update public.customers set name = 'renamed' where id = $1`, [ids.customer]))
+    expect(r.affectedRows).toBe(0)
+  })
+
+  it('refuses wholesale payments and wholesale-customer bills from cashiers via the API', async () => {
+    await expectError(asUser(U.cashier, (tx) => tx.query(`select public.record_payment('cash', 1, null, $1)`, [ids.creditInvoice])), /Invoice not found/)
+    await expectError(asUser(U.cashier, (tx) => tx.query(`select public.record_payment('cash', 1, $1)`, [ids.customer])), /Customer not found/)
+    await expectError(
+      asUser(U.cashier, (tx) => tx.query('select public.create_sales_invoice($1::jsonb)', [
+        JSON.stringify({ channel: 'retail', customer_id: ids.customer, lines: [{ variant_id: ids.pieceItem, warehouse_id: ids.wh1, quantity: 1 }] }),
+      ])),
+      /Customer not found/,
+    )
+  })
+
+  it('keeps complete financial visibility for the owner and accountant', async () => {
+    for (const user of [U.owner, U.accountant]) {
+      const ch = await asUser(user, (tx) => rows<{ channel: string }>(tx, 'select distinct channel::text as channel from public.sales_invoices order by 1'))
+      expect(ch).toEqual([{ channel: 'retail' }, { channel: 'wholesale' }])
+      expect((await asUser(user, (tx) => rows(tx, 'select * from public.customer_ledger_entries where customer_id = $1', [ids.customer]))).length).toBeGreaterThan(0)
+      expect((await asUser(user, (tx) => rows(tx, 'select * from public.payments where invoice_id = $1', [ids.creditInvoice]))).length).toBeGreaterThan(0)
+      const bal = await asUser(user, (tx) => one<{ balance: string }>(tx, 'select balance from public.customer_balances where customer_id = $1', [ids.customer]))
+      expect(Number(bal.balance)).toBeGreaterThan(0)
+    }
+  })
+
+  it('still isolates organizations for finance staff', async () => {
+    const other = '00000000-0000-4000-8000-000000000009' // owner of the second test organization (created above)
+    expect(await asUser(other, (tx) => rows(tx, 'select * from public.sales_invoices'))).toEqual([])
+    expect(await asUser(other, (tx) => rows(tx, 'select * from public.customer_ledger_entries'))).toEqual([])
+    expect(await asUser(other, (tx) => rows(tx, 'select * from public.customers'))).toEqual([])
+  })
+})
+
+describe('GST configuration is required before billing (no rate is ever assumed)', () => {
+  it('stops an invoice for a product without a GST rate, and when the business state code is missing', async () => {
+    const variant = await asUser(U.owner, async (tx) => {
+      const piece = (await one<{ id: string }>(tx, `select id from public.units where code = 'piece'`)).id
+      const cat = (await one<{ id: string }>(tx, `select id from public.product_categories where name = 'Lungi'`)).id
+      const p = await one<{ id: string }>(tx, `insert into public.products (organization_id, category_id, code, name, unit_id) values ($1, $2, 'TG-NORATE', 'Test no-rate item', $3) returning id`, [ids.org, cat, piece])
+      const v = (await one<{ id: string }>(tx, `insert into public.product_variants (organization_id, product_id, sku) values ($1, $2, 'TG-NORATE-1') returning id`, [ids.org, p.id])).id
+      await tx.query(`select public.set_variant_price($1, 'retail', 100)`, [v])
+      await tx.query('select public.receive_pieces($1, $2, 5)', [v, ids.wh1])
+      return v
+    })
+    const payload = JSON.stringify({ channel: 'retail', lines: [{ variant_id: variant, warehouse_id: ids.wh1, quantity: 1 }] })
+    await expectError(asUser(U.cashier, (tx) => tx.query('select public.create_sales_invoice($1::jsonb)', [payload])), /no GST rate is configured/)
+    const stock = await asUser(U.owner, (tx) => one<{ q: number }>(tx, 'select quantity as q from public.piece_stock where variant_id = $1', [variant]))
+    expect(stock.q).toBe(5) // nothing deducted
+
+    await asUser(U.owner, (tx) => tx.query('update public.business_settings set gstin = null, state_code = null'))
+    try {
+      await expectError(
+        asUser(U.cashier, (tx) => tx.query('select public.create_sales_invoice($1::jsonb)', [JSON.stringify({ channel: 'retail', lines: [{ variant_id: ids.pieceItem, warehouse_id: ids.wh1, quantity: 1 }] })])),
+        /business state code/,
+      )
+    } finally {
+      const body = '29ABCDE1234F1Z'
+      await asUser(U.owner, (tx) => tx.query('update public.business_settings set state_code = $1, gstin = $2', ['29', body + gstinCheckChar(body)]))
+    }
   })
 })

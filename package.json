@@ -13,13 +13,14 @@
     "supabase:start": "supabase start",
     "supabase:stop": "supabase stop",
     "supabase:status": "supabase status",
-    "db:types": "supabase gen types typescript --linked --schema public > src/types/database.types.ts",
+    "db:types": "supabase gen types typescript --remote --schema public > src/types/database.types.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "db:types:local": "node scripts/gen-db-types.ts",
     "db:push": "supabase db push",
     "test:db": "vitest run supabase/tests",
-    "dev:preview": "vite --mode devpreview"
+    "dev:preview": "vite --mode devpreview",
+    "test:supabase-rls": "node scripts/supabase-rls-check.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",

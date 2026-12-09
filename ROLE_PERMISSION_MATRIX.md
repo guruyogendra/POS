@@ -54,7 +54,8 @@ Enforcement points:
 | sales.cancel | ✔ | ✔ | | | |
 | payments.record | ✔ | ✔ | ✔ | | ✔ |
 | payments.verify | ✔ | ✔ | | | ✔ |
-| credit.view / credit.manage | ✔ / ✔ | ✔ / ✔ | ✔ / – | | ✔ / ✔ |
+| credit.view / credit.manage | ✔ / ✔ | ✔ / ✔ | **– / –** (removed, migration 0016) | | ✔ / ✔ |
+| **finance.view_wholesale** (wholesale invoices, payments, customers, balances, agreed prices) | ✔ | ✔ | **–** | | ✔ |
 | reports.view | ✔ | ✔ | | | ✔ |
 
 ## Typical duties
@@ -87,3 +88,16 @@ GST rules enforced in the database for every role (see GST_CALCULATION_RULES.md)
 - the GST rate history is append-only.
 
 Browser-tested in the development preview on 2026-12-09: 43/43 role/page checks passed.
+
+## Wholesale financial isolation (migration 0016)
+
+Cashiers do not hold `finance.view_wholesale`, so RLS shows them:
+- retail-channel invoices, invoice lines, payments and allocations only;
+- retail customers and their agreed prices only (they also cannot create or edit wholesale customers);
+- no customer ledgers, dues or interest, because `credit.view` was removed.
+
+The security-definer functions follow the same rule:
+- `record_payment` refuses wholesale invoices and wholesale customers;
+- a trigger stops a cashier billing a wholesale customer.
+
+Owner, manager and accountant keep complete financial visibility.
