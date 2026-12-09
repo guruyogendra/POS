@@ -49,6 +49,8 @@ export interface DbPort {
   select<R extends RelationName>(relation: R, options?: SelectOptions<RowOf<R>>): Promise<RowOf<R>[]>
   insert<T extends TableName>(table: T, row: InsertOf<T>): Promise<RowOf<T>>
   update<T extends TableName>(table: T, patch: UpdateOf<T>, match: Partial<Record<keyof RowOf<T> & string, string>>): Promise<RowOf<T>[]>
+  /** Deletes matching rows (RLS applies); returns the deleted rows. */
+  delete<T extends TableName>(table: T, match: Partial<Record<keyof RowOf<T> & string, string>>): Promise<RowOf<T>[]>
   rpc<F extends FnName>(fn: F, ...args: RpcArgs<F>): Promise<FnReturns<F>>
 }
 

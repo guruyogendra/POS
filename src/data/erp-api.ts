@@ -3,6 +3,7 @@ import { isAppRole, PERMISSIONS, type Permission } from '@/domain/permissions'
 import type { AuthPort } from './auth-port'
 import { sanitizeSearch, type DbPort, type Filter, type RowOf } from './db-port'
 import { AppError } from './errors'
+import { createInventoryExtensions } from './erp-api-inventory'
 import type {
   AllocationRecord,
   AppRole,
@@ -84,6 +85,7 @@ function mapSettings(r: RowOf<'business_settings'>): BusinessSettings {
     invoiceSeparator: r.invoice_separator === '-' ? '-' : '/',
     invoiceTerms: r.invoice_terms,
     remnantThresholdMeters: nn(r.remnant_threshold_meters),
+    replenishmentDayOfMonth: r.replenishment_day_of_month,
   }
 }
 
@@ -105,6 +107,13 @@ function mapCatalogItem(r: RowOf<'variant_stock'>): CatalogItem {
     width: r.width,
     design: r.design,
     quality: r.quality,
+    brandId: r.brand_id,
+    brandName: r.brand_name,
+    size: r.size,
+    fabric: r.fabric,
+    dimension: r.dimension,
+    length: r.length,
+    gsm: r.gsm,
     retailPrice: nn(r.retail_price),
     retailMinPrice: nn(r.retail_min_price),
     wholesalePrice: nn(r.wholesale_price),
@@ -112,6 +121,8 @@ function mapCatalogItem(r: RowOf<'variant_stock'>): CatalogItem {
     isActive: Boolean(r.variant_is_active && r.product_is_active),
     stockQuantity: n(r.stock_quantity),
     rollCount: n(r.roll_count),
+    retailQuantity: n(r.retail_quantity),
+    warehouseQuantity: n(r.warehouse_quantity),
   }
 }
 
@@ -167,6 +178,7 @@ function mapRoll(r: RowOf<'roll_details'>): Roll {
     warehouseId: r.warehouse_id!,
     warehouseName: r.warehouse_name!,
     locationCode: r.location_code,
+    locationType: r.location_type!,
     originalLength: n(r.original_length),
     remainingLength: n(r.remaining_length),
     status: r.status!,
@@ -310,6 +322,7 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
           invoice_separator: s.invoiceSeparator,
           invoice_terms: blank(s.invoiceTerms),
           remnant_threshold_meters: s.remnantThresholdMeters,
+          replenishment_day_of_month: s.replenishmentDayOfMonth,
         },
         { organization_id: organizationId },
       )
@@ -397,6 +410,8 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
       const f: Filter<RowOf<'variant_stock'>>[] = []
       if (filters.categoryId) f.push({ col: 'category_id', op: 'eq', value: filters.categoryId })
       if (filters.productId) f.push({ col: 'product_id', op: 'eq', value: filters.productId })
+      if (filters.brandId) f.push({ col: 'brand_id', op: 'eq', value: filters.brandId })
+      if (filters.size) f.push({ col: 'size', op: 'eq', value: filters.size })
       if (filters.uom) f.push({ col: 'uom_kind', op: 'eq', value: filters.uom })
       if (!filters.includeInactive) {
         f.push({ col: 'variant_is_active', op: 'eq', value: true })
@@ -421,18 +436,23 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
       })
       return rows.map(mapCatalogItem)
     },
-    async getProduct(id: string): Promise<ProductDetail> {
+    async getProduct(id: string, options: { includeCost?: boolean } = {}): Promise<ProductDetail> {
       const [p] = await db.select('products', { filters: [{ col: 'id', op: 'eq', value: id }] })
       if (!p) throw new AppError('Product not found', 'P0002')
       const variants = await db.select('product_variants', { filters: [{ col: 'product_id', op: 'eq', value: id }], order: [{ col: 'sku' }] })
       const prices = await db.select('variant_catalog', { filters: [{ col: 'product_id', op: 'eq', value: id }] })
       const priceOf = new Map(prices.map((r) => [r.variant_id, r]))
+      const costs = options.includeCost && variants.length
+        ? await db.select('variant_cost_current', { filters: [{ col: 'variant_id', op: 'in', value: variants.map((v) => v.id) }] })
+        : []
+      const costOf = new Map(costs.map((c) => [c.variant_id, nn(c.cost)]))
       return {
         id: p.id,
         code: p.code,
         name: p.name,
         description: p.description,
         categoryId: p.category_id,
+        brandId: p.brand_id,
         unitId: p.unit_id,
         hsnCodeId: p.hsn_code_id,
         taxRateId: p.tax_rate_id,
@@ -448,7 +468,13 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
             widthId: v.width_id,
             designId: v.design_id,
             qualityId: v.quality_id,
+            sizeId: v.size_id,
+            fabricId: v.fabric_id,
+            dimensionId: v.dimension_id,
+            lengthId: v.length_id,
+            gsmId: v.gsm_id,
             isActive: v.is_active,
+            ...(options.includeCost ? { purchaseCost: costOf.get(v.id) ?? null } : {}),
             retailPrice: nn(pr?.retail_price),
             retailMinPrice: nn(pr?.retail_min_price),
             wholesalePrice: nn(pr?.wholesale_price),
@@ -480,6 +506,7 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
           name: input.name.trim(),
           description: blank(input.description),
           category_id: input.categoryId,
+          brand_id: input.brandId,
           unit_id: input.unitId,
           hsn_code_id: input.hsnCodeId,
           tax_rate_id: input.taxRateId,
@@ -493,7 +520,14 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
             width_id: v.widthId,
             design_id: v.designId,
             quality_id: v.qualityId,
+            size_id: v.sizeId,
+            fabric_id: v.fabricId,
+            dimension_id: v.dimensionId,
+            length_id: v.lengthId,
+            gsm_id: v.gsmId,
             is_active: v.isActive,
+            // Only sent when loaded with permission; absent = cost untouched.
+            ...(v.purchaseCost !== undefined ? { purchase_cost: v.purchaseCost } : {}),
             retail_price: v.retailPrice,
             retail_min_price: v.retailMinPrice,
             wholesale_price: v.wholesalePrice,
@@ -630,10 +664,16 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
   const warehouses = {
     async list(): Promise<Warehouse[]> {
       const rows = await db.select('warehouses', { order: [{ col: 'code' }] })
-      return rows.map((r) => ({ id: r.id, code: r.code, name: r.name, address: r.address, isActive: r.is_active }))
+      return rows.map((r) => ({ id: r.id, code: r.code, name: r.name, address: r.address, isActive: r.is_active, locationType: r.location_type }))
     },
     async save(organizationId: string, input: WarehouseInput): Promise<void> {
-      const row = { code: input.code.trim().toUpperCase(), name: input.name.trim(), address: blank(input.address), is_active: input.isActive }
+      const row = {
+        code: input.code.trim().toUpperCase(),
+        name: input.name.trim(),
+        address: blank(input.address),
+        is_active: input.isActive,
+        location_type: input.locationType,
+      }
       if (input.id) await updateOrFail('warehouses', row, { id: input.id })
       else await db.insert('warehouses', { ...row, organization_id: organizationId })
     },
@@ -711,13 +751,19 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
         productName: r.product_name!,
         warehouseId: r.warehouse_id!,
         warehouseName: r.warehouse_name!,
+        locationType: r.location_type!,
         uom: r.uom_kind!,
         quantity: n(r.quantity),
         rollCount: r.roll_count,
       }))
     },
-    async movements(filters: { variantId?: string; rollId?: string; limit?: number } = {}): Promise<StockMovement[]> {
+    async movements(
+      filters: { variantId?: string; rollId?: string; warehouseId?: string; types?: StockMovement['type'][]; since?: string; limit?: number } = {},
+    ): Promise<StockMovement[]> {
       const f: Filter<RowOf<'stock_movement_details'>>[] = []
+      if (filters.warehouseId) f.push({ col: 'warehouse_id', op: 'eq', value: filters.warehouseId })
+      if (filters.types?.length) f.push({ col: 'movement_type', op: 'in', value: filters.types })
+      if (filters.since) f.push({ col: 'created_at', op: 'gte', value: filters.since })
       if (filters.variantId) f.push({ col: 'variant_id', op: 'eq', value: filters.variantId })
       if (filters.rollId) f.push({ col: 'roll_id', op: 'eq', value: filters.rollId })
       const rows = await db.select('stock_movement_details', {
@@ -732,6 +778,9 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
         sku: r.sku!,
         productName: r.product_name!,
         warehouseName: r.warehouse_name!,
+        warehouseId: r.warehouse_id!,
+        locationType: r.location_type!,
+        uom: r.uom_kind!,
         rollCode: r.roll_code,
         delta: n(r.quantity_delta),
         balanceAfter: n(r.balance_after),
@@ -920,7 +969,8 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
     },
   }
 
-  return { auth, profile, staff, settings, catalog, customers, suppliers, warehouses, inventory, sales, payments, credit }
+  const ext = createInventoryExtensions(db)
+  return { auth, profile, staff, settings, catalog, customers, suppliers, warehouses, inventory, sales, payments, credit, ...ext }
 }
 
 export type ErpApi = ReturnType<typeof createErpApi>

@@ -270,6 +270,14 @@ function BusinessSettingsForm() {
                 <FormField label="Remnant threshold (meters)" htmlFor="remnantThresholdMeters" error={err('remnantThresholdMeters')} hint="Rolls shorter than this are marked as remnants. Leave blank to disable.">
                   <Input id="remnantThresholdMeters" inputMode="decimal" {...register('remnantThresholdMeters')} />
                 </FormField>
+                <FormField
+                  label="Monthly replenishment reminder (day of month)"
+                  htmlFor="replenishmentDayOfMonth"
+                  error={err('replenishmentDayOfMonth')}
+                  hint="Optional. Shows a reminder to transfer stock from the warehouse to the retail shop. Nothing moves automatically."
+                >
+                  <Input id="replenishmentDayOfMonth" inputMode="numeric" maxLength={2} {...register('replenishmentDayOfMonth')} />
+                </FormField>
               </Section>
               {saveBar}
             </TabsContent>

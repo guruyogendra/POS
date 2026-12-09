@@ -32,6 +32,7 @@ const base: BusinessSettings = {
   invoiceSeparator: '/',
   invoiceTerms: null,
   remnantThresholdMeters: null,
+  replenishmentDayOfMonth: null,
 }
 
 describe('settings form schema', () => {

@@ -9,6 +9,7 @@ const fabric: CatalogItem = {
   variantId: 'v1', productId: 'p1', sku: 'T-FAB', barcode: null, productCode: 'TF', productName: 'Test Fabric', categoryId: 'c1', categoryName: 'Cotton',
   uom: 'meter', hsnCode: '0000', gstRatePercent: 5, fabricCount: null, colour: null, width: null, design: null, quality: null,
   retailPrice: 250, retailMinPrice: 220, wholesalePrice: 210, wholesaleMinPrice: 195, isActive: true, stockQuantity: 100, rollCount: 1,
+  brandId: null, brandName: null, size: null, fabric: null, dimension: null, length: null, gsm: null, retailQuantity: 100, warehouseQuantity: 0,
 }
 const towel: CatalogItem = { ...fabric, variantId: 'v2', productId: 'p2', sku: 'T-TWL', productName: 'Test Towel', uom: 'piece', retailPrice: 180, retailMinPrice: null, wholesalePrice: null, wholesaleMinPrice: null }
 

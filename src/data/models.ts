@@ -59,6 +59,8 @@ export interface BusinessSettings {
   invoiceSeparator: '/' | '-'
   invoiceTerms: string | null
   remnantThresholdMeters: number | null
+  /** Optional reminder day (1–28) for the monthly warehouse → retail replenishment. Never automatic. */
+  replenishmentDayOfMonth: number | null
 }
 
 export interface TaxRate {
@@ -132,18 +134,30 @@ export interface CatalogItem {
   width: string | null
   design: string | null
   quality: string | null
+  brandId: string | null
+  brandName: string | null
+  size: string | null
+  fabric: string | null
+  dimension: string | null
+  length: string | null
+  gsm: string | null
   retailPrice: number | null
   retailMinPrice: number | null
   wholesalePrice: number | null
   wholesaleMinPrice: number | null
   isActive: boolean
+  /** Stock at locations the user may access (RLS). */
   stockQuantity: number
   rollCount: number
+  retailQuantity: number
+  warehouseQuantity: number
 }
 
 export interface CatalogFilters {
   search?: string
   productId?: string
+  brandId?: string
+  size?: string
   categoryId?: string
   uom?: UomKind
   includeInactive?: boolean
@@ -159,7 +173,14 @@ export interface VariantInput {
   widthId: string | null
   designId: string | null
   qualityId: string | null
+  sizeId: string | null
+  fabricId: string | null
+  dimensionId: string | null
+  lengthId: string | null
+  gsmId: string | null
   isActive: boolean
+  /** undefined = not loaded/not permitted (never sent); null = clear. Requires costs.view to read, pricing.manage to change. */
+  purchaseCost?: number | null
   retailPrice: number | null
   retailMinPrice: number | null
   wholesalePrice: number | null
@@ -172,6 +193,7 @@ export interface ProductInput {
   name: string
   description: string | null
   categoryId: string
+  brandId: string | null
   unitId: string
   hsnCodeId: string | null
   taxRateId: string | null
@@ -256,12 +278,16 @@ export interface Supplier {
 
 export type SupplierInput = Omit<Supplier, 'id'> & { id?: string }
 
+export type LocationType = Enums<'location_type'>
+
 export interface Warehouse {
   id: string
   code: string
   name: string
   address: string | null
   isActive: boolean
+  /** warehouse = wholesale stock; retail = shop stock for the retail POS. */
+  locationType: LocationType
 }
 
 export type WarehouseInput = Omit<Warehouse, 'id'> & { id?: string }
@@ -275,6 +301,7 @@ export interface Roll {
   warehouseId: string
   warehouseName: string
   locationCode: string | null
+  locationType: LocationType
   originalLength: number
   remainingLength: number
   status: RollStatus
@@ -296,6 +323,7 @@ export interface StockLevel {
   productName: string
   warehouseId: string
   warehouseName: string
+  locationType: LocationType
   uom: UomKind
   quantity: number
   rollCount: number | null
@@ -310,6 +338,9 @@ export interface StockMovement {
   sku: string
   productName: string
   warehouseName: string
+  warehouseId: string
+  locationType: LocationType
+  uom: UomKind
   rollCode: string | null
   delta: number
   balanceAfter: number
@@ -493,4 +524,165 @@ export interface InterestCalculation {
   interestUnposted: number
   outstanding: number
   daysOverdue: number
+}
+
+// ---------------------------------------------------------------------------
+// Retail / warehouse inventory, brands, pricing extensions
+// ---------------------------------------------------------------------------
+export interface Brand {
+  id: string
+  name: string
+  sortOrder: number
+  isActive: boolean
+  /** Categories this brand is offered in (editable, not a hard restriction). */
+  categoryIds: string[]
+}
+
+export interface AttributeScope {
+  attributeValueId: string
+  categoryId: string
+}
+
+export interface LocationAccess {
+  userId: string
+  warehouseId: string
+}
+
+export type TransferStatus = Enums<'transfer_status'>
+
+export interface StockTransfer {
+  id: string
+  transferNumber: string
+  status: TransferStatus
+  transferDate: string
+  notes: string | null
+  fromWarehouseId: string
+  fromName: string | null
+  fromType: LocationType | null
+  toWarehouseId: string
+  toName: string | null
+  toType: LocationType | null
+  requestedByName: string | null
+  requestedAt: string | null
+  approvedByName: string | null
+  approvedAt: string | null
+  dispatchedByName: string | null
+  dispatchedAt: string | null
+  receivedByName: string | null
+  receivedAt: string | null
+  closedAt: string | null
+  closeReason: string | null
+  itemCount: number
+  totalMeters: number
+  totalPieces: number
+  createdAt: string
+}
+
+export interface StockTransferItem {
+  id: string
+  transferId: string
+  variantId: string
+  sku: string
+  productName: string
+  uom: UomKind
+  rollId: string | null
+  rollCode: string | null
+  quantity: number
+}
+
+export interface TransferRequestInput {
+  fromWarehouseId: string
+  toWarehouseId: string
+  /** Rolls (meter items) move whole; pieces move by whole quantity. */
+  items: ({ variantId: string; rollId: string } | { variantId: string; quantity: number })[]
+  transferDate?: string | null
+  notes?: string | null
+  /** Idempotency key: re-submitting with the same key returns the same transfer. */
+  requestKey: string
+}
+
+export interface InventoryPositionRow {
+  variantId: string
+  warehouseId: string
+  locationName: string
+  locationType: LocationType
+  uom: UomKind
+  quantity: number
+  rollCount: number | null
+  sku: string
+  productId: string
+  productName: string
+  categoryId: string
+  categoryName: string
+  brandId: string | null
+  brandName: string | null
+  size: string | null
+  colour: string | null
+  design: string | null
+  retailPrice: number | null
+  wholesalePrice: number | null
+  /** null when not set or not permitted (costs.view). */
+  unitCost: number | null
+  stockValue: number | null
+}
+
+export interface LowStockRow {
+  variantId: string
+  warehouseId: string
+  locationName: string
+  locationType: LocationType
+  sku: string
+  productName: string
+  brandName: string | null
+  categoryName: string
+  size: string | null
+  uom: UomKind
+  minQuantity: number
+  quantity: number
+}
+
+export interface ReorderLevel {
+  variantId: string
+  warehouseId: string
+  minQuantity: number
+}
+
+export interface InTransitRow {
+  transferId: string
+  transferNumber: string
+  fromWarehouseId: string
+  toWarehouseId: string
+  variantId: string
+  rollId: string | null
+  quantity: number
+  dispatchedAt: string | null
+}
+
+export interface CustomerPrice {
+  customerId: string
+  variantId: string
+  price: number
+  notes: string | null
+  updatedAt: string
+}
+
+export type SuggestionStatus = Enums<'suggestion_status'>
+
+export interface PriceSuggestion {
+  id: string
+  variantId: string
+  tier: PriceTier
+  suggestedPrice: number
+  source: string
+  status: SuggestionStatus
+  notes: string | null
+  createdAt: string
+  reviewedAt: string | null
+  approvedPrice: number | null
+}
+
+export interface VariantCost {
+  variantId: string
+  cost: number
+  effectiveFrom: string
 }

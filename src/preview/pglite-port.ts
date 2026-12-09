@@ -129,6 +129,13 @@ export function createPglitePort(db: PGlite, currentUserId: () => string | null)
                    where ${where.join(' and ')} returning *`
       return asUser(async (tx) => (await tx.query(sql, params)).rows as never)
     },
+    async delete(table, match) {
+      const params: unknown[] = []
+      const where = Object.entries(match as Record<string, string>).map(([k, v]) => `${ident(k)} = $${params.push(v)}`)
+      if (where.length === 0) throw new Error('delete requires a match')
+      const sql = `delete from public.${ident(table)} where ${where.join(' and ')} returning *`
+      return asUser(async (tx) => (await tx.query(sql, params)).rows as never)
+    },
     async rpc(fn, ...args) {
       const shape = (await loadShapes()).get(fn)
       if (!shape) throw toAppError({ message: `Unknown function ${fn}`, code: '42883' })

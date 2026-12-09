@@ -60,6 +60,10 @@ export const settingsSchema = z
       .string()
       .trim()
       .refine((v) => v === '' || (/^\d+(\.\d{1,3})?$/.test(v) && Number(v) > 0), { error: 'Blank, or meters > 0 (up to 3 decimals)' }),
+    replenishmentDayOfMonth: z
+      .string()
+      .trim()
+      .refine((v) => v === '' || (/^\d{1,2}$/.test(v) && Number(v) >= 1 && Number(v) <= 28), { error: 'Blank, or a day from 1 to 28' }),
   })
   .superRefine((v, ctx) => {
     const length = v.invoicePrefix.length + 1 + v.invoiceNumberPadding + (v.invoiceIncludeFinancialYear ? 6 : 0)
@@ -106,6 +110,7 @@ export function toFormValues(s: BusinessSettings): SettingsFormInput {
     invoiceSeparator: s.invoiceSeparator,
     invoiceTerms: s.invoiceTerms ?? '',
     remnantThresholdMeters: s.remnantThresholdMeters === null ? '' : String(s.remnantThresholdMeters),
+    replenishmentDayOfMonth: s.replenishmentDayOfMonth === null ? '' : String(s.replenishmentDayOfMonth),
   }
 }
 
@@ -139,6 +144,7 @@ export function fromFormValues(v: SettingsFormOutput): BusinessSettings {
     invoiceSeparator: v.invoiceSeparator,
     invoiceTerms: orNull(v.invoiceTerms),
     remnantThresholdMeters: v.remnantThresholdMeters === '' ? null : Number(v.remnantThresholdMeters),
+    replenishmentDayOfMonth: v.replenishmentDayOfMonth === '' ? null : Number(v.replenishmentDayOfMonth),
   }
 }
 

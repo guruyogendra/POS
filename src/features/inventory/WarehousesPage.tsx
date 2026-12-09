@@ -163,7 +163,7 @@ function WarehouseForm({ warehouse, onClose }: { warehouse: Warehouse | null; on
   })
   const errors = form.formState.errors
   const mutation = useMutation({
-    mutationFn: (v: Output) => api.warehouses.save(organizationId, { id: warehouse?.id, code: v.code, name: v.name, address: v.address || null, isActive: v.isActive }),
+    mutationFn: (v: Output) => api.warehouses.save(organizationId, { id: warehouse?.id, code: v.code, name: v.name, address: v.address || null, isActive: v.isActive, locationType: warehouse?.locationType ?? 'warehouse' }),
     onSuccess: async () => {
       toast.success(warehouse ? 'Warehouse updated' : 'Warehouse added')
       await Promise.all([qc.invalidateQueries({ queryKey: warehouseKeys.all }), qc.invalidateQueries({ queryKey: ['inventory'] })])

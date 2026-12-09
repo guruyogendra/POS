@@ -105,7 +105,8 @@ describe('ERP API on PGlite (preview seed)', () => {
       hsnCodeId: null,
       taxRateId: null,
       isActive: true,
-      variants: [{ sku: 'API-TEST-1', barcode: null, fabricCountId: null, colourId: null, widthId: null, designId: null, qualityId: null, isActive: true, retailPrice: 10, retailMinPrice: null, wholesalePrice: null, wholesaleMinPrice: null }],
+      brandId: null,
+      variants: [{ sku: 'API-TEST-1', barcode: null, fabricCountId: null, colourId: null, widthId: null, designId: null, qualityId: null, sizeId: null, fabricId: null, dimensionId: null, lengthId: null, gsmId: null, isActive: true, retailPrice: 10, retailMinPrice: null, wholesalePrice: null, wholesaleMinPrice: null }],
     })
     const detail = await api.catalog.getProduct(id)
     expect(detail.variants[0]!.retailPrice).toBe(10)

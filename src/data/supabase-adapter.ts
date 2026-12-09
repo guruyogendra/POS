@@ -60,6 +60,13 @@ export function createSupabaseDbPort(client: Client): DbPort {
       if (error) throw toAppError(error)
       return data
     },
+    async delete(table, match) {
+      let builder: LooseBuilder = loose.from(table).delete()
+      for (const [col, value] of Object.entries(match)) builder = builder.eq(col, value)
+      const { data, error } = await builder.select('*')
+      if (error) throw toAppError(error)
+      return data
+    },
     async rpc(fn, ...args) {
       const { data, error } = await loose.rpc(fn, args[0] ?? {})
       if (error) throw toAppError(error)
