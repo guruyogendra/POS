@@ -1,4 +1,4 @@
-import type { AttributeKind, CatalogItem, Category, PriceTier, TaxRate, UomKind } from '@/data/models'
+import type { AttributeKind, AttributeScope, AttributeValue, Brand, CatalogItem, Category, PriceTier, TaxRate, UomKind } from '@/data/models'
 import { formatPercent } from '@/lib/format'
 
 /** Radix Select cannot use '' as an item value; this sentinel stands for "none". */
@@ -41,10 +41,65 @@ export const INT_RE = /^-?\d{1,6}$/
 export const toNumberOrNull = (v: string): number | null => (v.trim() === '' ? null : Number(v))
 export const toInputString = (v: number | null | undefined): string => (v === null || v === undefined ? '' : String(v))
 
-/** "Count · Colour · Width · Design · Quality" for a catalogue row. */
-export function attributeSummary(item: Pick<CatalogItem, 'fabricCount' | 'colour' | 'width' | 'design' | 'quality'>): string {
-  const parts = [item.fabricCount, item.colour, item.width, item.design, item.quality].filter((p): p is string => Boolean(p))
+/** "Size · Colour · Design · Fabric · …" for a catalogue row. */
+export function attributeSummary(
+  item: Pick<CatalogItem, 'fabricCount' | 'colour' | 'width' | 'design' | 'quality' | 'size' | 'fabric' | 'dimension' | 'length' | 'gsm'>,
+): string {
+  const parts = [item.size, item.colour, item.design, item.fabric, item.fabricCount, item.width, item.length, item.dimension, item.gsm, item.quality].filter(
+    (p): p is string => Boolean(p),
+  )
   return parts.length ? parts.join(' · ') : '—'
+}
+
+/** Attributes not shown in their own list column (count, width, length, dimension, GSM, quality). */
+export function otherAttributeSummary(item: Pick<CatalogItem, 'fabricCount' | 'width' | 'length' | 'dimension' | 'gsm' | 'quality'>): string {
+  const parts = [item.fabricCount, item.width, item.length, item.dimension, item.gsm, item.quality].filter((p): p is string => Boolean(p))
+  return parts.length ? parts.join(' · ') : '—'
+}
+
+/** Variant field holding each attribute kind's value id. */
+export const ATTRIBUTE_FIELDS = {
+  size: 'sizeId',
+  colour: 'colourId',
+  design: 'designId',
+  fabric: 'fabricId',
+  width: 'widthId',
+  length: 'lengthId',
+  dimension: 'dimensionId',
+  gsm: 'gsmId',
+  quality: 'qualityId',
+} as const satisfies Record<AttributeKind, string>
+
+/**
+ * Attribute values usable in a category: active and either unscoped (no scope rows = all categories)
+ * or scoped to it. The currently selected value always stays visible.
+ */
+export function scopedAttributeValues(
+  values: AttributeValue[],
+  scopes: AttributeScope[],
+  kind: AttributeKind,
+  categoryId: string,
+  selectedId?: string | null,
+): AttributeValue[] {
+  const scopedTo = new Map<string, Set<string>>()
+  for (const s of scopes) {
+    const set = scopedTo.get(s.attributeValueId) ?? new Set<string>()
+    set.add(s.categoryId)
+    scopedTo.set(s.attributeValueId, set)
+  }
+  return values.filter((v) => {
+    if (v.attribute !== kind) return false
+    if (v.id === selectedId) return true
+    if (!v.isActive) return false
+    const cats = scopedTo.get(v.id)
+    return !cats || cats.size === 0 || (categoryId !== '' && cats.has(categoryId))
+  })
+}
+
+/** Brands offered in the category first, then the rest (each list keeps the brand sort order). */
+export function splitBrandsByCategory(brands: Brand[], categoryId: string): { linked: Brand[]; other: Brand[] } {
+  const linked = categoryId ? brands.filter((b) => b.categoryIds.includes(categoryId)) : []
+  return { linked, other: brands.filter((b) => !linked.includes(b)) }
 }
 
 /** "Parent › Child" display names for categories. */

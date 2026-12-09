@@ -7,17 +7,16 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useApi } from '@/data/api-context'
 import { formatDateTime, formatStock } from '@/lib/format'
 
+import { channelWarehouseId, filterByChannel, type ChannelFilter } from './channels'
 import { inventoryKeys } from './queries'
-import { MovementTypeBadge, SignedDelta } from './ui'
+import { LocationTypeBadge, MovementTypeBadge, SignedDelta } from './ui'
 
-// Meter stock only ever moves with a roll; movements without a roll are piece items.
-const qty = (v: number, rollCode: string | null) => formatStock(v, rollCode ? 'meter' : 'piece')
-
-export function MovementsTab() {
+export function MovementsTab({ channel }: { channel: ChannelFilter }) {
   const api = useApi()
   const [limit, setLimit] = useState(200)
-  const filters = { limit }
+  const filters = { limit, warehouseId: channelWarehouseId(channel) }
   const q = useQuery({ queryKey: inventoryKeys.movements(filters), queryFn: () => api.inventory.movements(filters) })
+  const rows = q.data ? filterByChannel(q.data, channel) : undefined
 
   return (
     <div className="grid gap-4">
@@ -32,7 +31,7 @@ export function MovementsTab() {
         </NativeSelect>
       </div>
       <QueryState isLoading={q.isLoading} error={q.error} onRetry={() => void q.refetch()}>
-        {q.data?.length === 0 ? (
+        {rows?.length === 0 ? (
           <EmptyState title="No stock movements yet" />
         ) : (
           <div className="rounded-md border">
@@ -42,7 +41,7 @@ export function MovementsTab() {
                   <TableHead>Time</TableHead>
                   <TableHead>Type</TableHead>
                   <TableHead>Product</TableHead>
-                  <TableHead>Warehouse</TableHead>
+                  <TableHead>Location</TableHead>
                   <TableHead>Roll</TableHead>
                   <TableHead className="text-right">Change</TableHead>
                   <TableHead className="text-right">Balance after</TableHead>
@@ -50,7 +49,7 @@ export function MovementsTab() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {q.data?.map((m) => (
+                {rows?.map((m) => (
                   <TableRow key={m.id}>
                     <TableCell className="whitespace-nowrap text-muted-foreground">{formatDateTime(m.createdAt)}</TableCell>
                     <TableCell>
@@ -60,12 +59,17 @@ export function MovementsTab() {
                       <div className="max-w-56 truncate">{m.productName}</div>
                       <div className="font-mono text-xs text-muted-foreground">{m.sku}</div>
                     </TableCell>
-                    <TableCell>{m.warehouseName}</TableCell>
+                    <TableCell>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {m.warehouseName}
+                        <LocationTypeBadge type={m.locationType} />
+                      </div>
+                    </TableCell>
                     <TableCell className="font-mono text-xs">{m.rollCode ?? '—'}</TableCell>
                     <TableCell className="text-right">
-                      <SignedDelta value={m.delta}>{qty(Math.abs(m.delta), m.rollCode)}</SignedDelta>
+                      <SignedDelta value={m.delta}>{formatStock(Math.abs(m.delta), m.uom)}</SignedDelta>
                     </TableCell>
-                    <TableCell className="text-right tabular-nums">{qty(m.balanceAfter, m.rollCode)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{formatStock(m.balanceAfter, m.uom)}</TableCell>
                     <TableCell className="max-w-64 truncate text-muted-foreground" title={m.reason ?? undefined}>
                       {m.reason ?? '—'}
                     </TableCell>

@@ -11,6 +11,7 @@ import { DashboardPage } from '@/features/dashboard/DashboardPage'
 import { inventoryRoutes } from '@/features/inventory/routes'
 import { productRoutes } from '@/features/products/routes'
 import { ProfilePage } from '@/features/profile/ProfilePage'
+import { reportRoutes } from '@/features/reports/routes'
 import { salesRoutes } from '@/features/sales/routes'
 import { settingsRoutes } from '@/features/settings/routes'
 import { NotFoundPage } from '@/pages/NotFoundPage'
@@ -36,6 +37,7 @@ export const router = createBrowserRouter([
           ...inventoryRoutes,
           ...customerRoutes,
           ...settingsRoutes,
+          ...reportRoutes,
           ...plannedRoutes,
           { path: '*', element: <NotFoundPage /> },
         ],

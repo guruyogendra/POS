@@ -8,7 +8,8 @@ import type { CatalogFilters } from '@/data/models'
 export const catalogKeys = {
   all: ['catalog'] as const,
   items: (filters: CatalogFilters) => ['catalog', 'items', filters] as const,
-  product: (id: string) => ['catalog', 'product', id] as const,
+  /** Cost is part of the key: the same product loaded with and without purchase costs must not share a cache entry. */
+  product: (id: string, includeCost = false) => ['catalog', 'product', id, { includeCost }] as const,
   priceHistory: (variantIds: string[]) => ['catalog', 'price-history', variantIds] as const,
   units: ['catalog', 'units'] as const,
   categories: ['catalog', 'categories'] as const,
@@ -17,6 +18,13 @@ export const catalogKeys = {
   hsnCodes: ['catalog', 'hsn-codes'] as const,
   taxRates: ['catalog', 'tax-rates'] as const,
   bulkRules: ['catalog', 'bulk-rules'] as const,
+  brands: ['catalog', 'brands'] as const,
+  attributeScopes: ['catalog', 'attribute-scopes'] as const,
+  myLocations: ['catalog', 'my-locations'] as const,
+  lowStock: ['catalog', 'low-stock'] as const,
+  inventoryPosition: ['catalog', 'inventory-position'] as const,
+  customerPrices: (variantId: string) => ['catalog', 'customer-prices', variantId] as const,
+  priceSuggestions: ['catalog', 'price-suggestions'] as const,
 }
 
 export function useUnits() {
@@ -52,6 +60,28 @@ export function useTaxRates() {
 export function useBulkRules() {
   const api = useApi()
   return useQuery({ queryKey: catalogKeys.bulkRules, queryFn: () => api.catalog.listBulkRules() })
+}
+
+export function useBrands() {
+  const api = useApi()
+  return useQuery({ queryKey: catalogKeys.brands, queryFn: () => api.brands.list() })
+}
+
+export function useAttributeScopes() {
+  const api = useApi()
+  return useQuery({ queryKey: catalogKeys.attributeScopes, queryFn: () => api.attributeScopes.list() })
+}
+
+/** Locations the user may access (database-enforced); used to decide which stock columns are meaningful. */
+export function useMyLocations() {
+  const api = useApi()
+  return useQuery({ queryKey: catalogKeys.myLocations, queryFn: () => api.locations.mine() })
+}
+
+/** Variant ids at or below a reorder level (inventory.view only; empty otherwise). */
+export function useLowStock(enabled: boolean) {
+  const api = useApi()
+  return useQuery({ queryKey: catalogKeys.lowStock, queryFn: () => api.reorder.lowStock(), enabled, retry: false })
 }
 
 /** Refreshes every catalogue query and the dashboard after a mutation. */

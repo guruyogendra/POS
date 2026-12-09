@@ -11,22 +11,29 @@ import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useApi } from '@/data/api-context'
-import type { CatalogItem, ProductDetail } from '@/data/models'
+import type { CatalogItem, InventoryPositionRow, ProductDetail } from '@/data/models'
 import { useAuth } from '@/features/auth/use-auth'
 import { formatCurrency, formatDateTime, formatPercent, formatStock } from '@/lib/format'
 
 import { attributeSummary, categoryLabel, taxRateLabel, TIER_LABELS, unitLabel } from './catalog-utils'
 import { OptionSelect, StatusBadge } from './components'
-import { catalogKeys, useCategories, useHsnCodes, useTaxRates, useUnits } from './queries'
+import { CustomerPricesCard } from './CustomerPricesCard'
+import { catalogKeys, useBrands, useCategories, useHsnCodes, useTaxRates, useUnits } from './queries'
 
 export function ProductDetailPage() {
   const api = useApi()
+  const { can } = useAuth()
   const { productId = '' } = useParams()
-  const product = useQuery({ queryKey: catalogKeys.product(productId), queryFn: () => api.catalog.getProduct(productId), enabled: Boolean(productId) })
+  const includeCost = can('costs.view')
+  const product = useQuery({
+    queryKey: catalogKeys.product(productId, includeCost),
+    queryFn: () => api.catalog.getProduct(productId, { includeCost }),
+    enabled: Boolean(productId),
+  })
 
   return (
     <QueryState isLoading={product.isLoading} error={product.error} onRetry={() => void product.refetch()}>
-      {product.data && <ProductDetailView product={product.data} />}
+      {product.data && <ProductDetailView product={product.data} showCost={includeCost} />}
     </QueryState>
   )
 }
@@ -49,10 +56,17 @@ function PriceCell({ price, min }: { price: number | null; min: number | null })
   )
 }
 
-function ProductDetailView({ product }: { product: ProductDetail }) {
+function ProductDetailView({ product, showCost }: { product: ProductDetail; showCost: boolean }) {
   const api = useApi()
   const { can } = useAuth()
   const categories = useCategories()
+  const brands = useBrands()
+  const canSeeStock = can('inventory.view')
+  const position = useQuery({
+    queryKey: catalogKeys.inventoryPosition,
+    queryFn: () => api.reports.inventoryPosition(),
+    enabled: canSeeStock,
+  })
   const units = useUnits()
   const hsnCodes = useHsnCodes()
   const taxRates = useTaxRates()
@@ -70,6 +84,7 @@ function ProductDetailView({ product }: { product: ProductDetail }) {
   const unit = units.data?.find((u) => u.id === product.unitId)
   const hsn = hsnCodes.data?.find((h) => h.id === product.hsnCodeId)
   const taxRate = taxRates.data?.find((t) => t.id === product.taxRateId)
+  const brand = brands.data?.find((b) => b.id === product.brandId)
   const uom = unit?.kind ?? items.data?.[0]?.uom ?? 'meter'
   const totalStock = (items.data ?? []).reduce((s, i) => s + i.stockQuantity, 0)
 
@@ -115,8 +130,9 @@ function ProductDetailView({ product }: { product: ProductDetail }) {
             </CardAction>
           </CardHeader>
           <CardContent>
-            <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+            <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-6">
               <Info label="Category">{category ? categoryLabel(category, allCategories) : '—'}</Info>
+              <Info label="Brand">{brand ? brand.name + (brand.isActive ? '' : ' (inactive)') : product.brandId ? '…' : '—'}</Info>
               <Info label="Unit">{unit ? unitLabel(unit) : '—'}</Info>
               <Info label="HSN code">{hsn ? `${hsn.code}${hsn.description ? ` — ${hsn.description}` : ''}` : '—'}</Info>
               <Info label="GST rate">
@@ -130,7 +146,7 @@ function ProductDetailView({ product }: { product: ProductDetail }) {
               </Info>
               <Info label="Total stock">{items.data ? formatStock(totalStock, uom) : '—'}</Info>
               {product.description && (
-                <div className="sm:col-span-2 lg:col-span-5">
+                <div className="sm:col-span-2 lg:col-span-6">
                   <Info label="Description">
                     <span className="whitespace-pre-line">{product.description}</span>
                   </Info>
@@ -152,6 +168,7 @@ function ProductDetailView({ product }: { product: ProductDetail }) {
                   <TableRow>
                     <TableHead>SKU</TableHead>
                     <TableHead>Attributes</TableHead>
+                    {showCost && <TableHead className="text-right">Purchase cost</TableHead>}
                     <TableHead className="text-right">Retail</TableHead>
                     <TableHead className="text-right">Wholesale</TableHead>
                     <TableHead className="text-right">Stock</TableHead>
@@ -168,6 +185,7 @@ function ProductDetailView({ product }: { product: ProductDetail }) {
                           {v.barcode && <div className="text-muted-foreground">{v.barcode}</div>}
                         </TableCell>
                         <TableCell className="whitespace-normal">{item ? attributeSummary(item) : '—'}</TableCell>
+                        {showCost && <TableCell className="text-right tabular-nums">{formatCurrency(v.purchaseCost ?? null)}</TableCell>}
                         <TableCell className="text-right tabular-nums">
                           <PriceCell price={v.retailPrice} min={v.retailMinPrice} />
                         </TableCell>
@@ -191,6 +209,17 @@ function ProductDetailView({ product }: { product: ProductDetail }) {
             </QueryState>
           </CardContent>
         </Card>
+
+        {canSeeStock && (
+          <StockByLocationCard
+            rows={(position.data ?? []).filter((r) => r.productId === product.id)}
+            skus={product.variants.map((v) => ({ id: v.id, sku: v.sku }))}
+            isLoading={position.isLoading}
+            error={position.error}
+          />
+        )}
+
+        {can('customers.view') && <CustomerPricesCard variants={product.variants} />}
 
         <Card>
           <CardHeader>
@@ -244,5 +273,69 @@ function ProductDetailView({ product }: { product: ProductDetail }) {
         </Card>
       </div>
     </>
+  )
+}
+
+/** Stock per variant × location the user may access (RLS-filtered inventory_position). */
+function StockByLocationCard({
+  rows,
+  skus,
+  isLoading,
+  error,
+}: {
+  rows: InventoryPositionRow[]
+  skus: { id: string; sku: string }[]
+  isLoading: boolean
+  error: unknown
+}) {
+  const locations = [...new Map(rows.map((r) => [r.warehouseId, { id: r.warehouseId, name: r.locationName, type: r.locationType }])).values()].sort(
+    (a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'retail' ? -1 : 1),
+  )
+  const qty = new Map(rows.map((r) => [`${r.variantId}|${r.warehouseId}`, r]))
+  const uom = rows[0]?.uom ?? 'piece'
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Stock by location</CardTitle>
+        <CardDescription>Only locations you have access to are shown. Stock changes only through receipts, sales, transfers and adjustments.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <QueryState isLoading={isLoading} error={error}>
+          {locations.length === 0 ? (
+            <EmptyState title="No stock recorded" description="Receive stock via Inventory → Receive once it has been counted." />
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>SKU</TableHead>
+                  {locations.map((l) => (
+                    <TableHead key={l.id} className="text-right">
+                      {l.name}
+                      <div className="text-xs font-normal text-muted-foreground">{l.type === 'retail' ? 'Retail' : 'Warehouse'}</div>
+                    </TableHead>
+                  ))}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {skus.map((v) => (
+                  <TableRow key={v.id}>
+                    <TableCell className="font-mono text-xs">{v.sku}</TableCell>
+                    {locations.map((l) => {
+                      const r = qty.get(`${v.id}|${l.id}`)
+                      return (
+                        <TableCell key={l.id} className="text-right tabular-nums">
+                          {r ? formatStock(r.quantity, r.uom) : formatStock(0, uom)}
+                          {r?.rollCount ? <div className="text-xs text-muted-foreground">{r.rollCount} roll(s)</div> : null}
+                        </TableCell>
+                      )
+                    })}
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </QueryState>
+      </CardContent>
+    </Card>
   )
 }

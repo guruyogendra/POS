@@ -1,12 +1,13 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation } from '@tanstack/react-query'
-import { AlertTriangle, Info, Plus, Trash2 } from 'lucide-react'
+import { AlertTriangle, Info, Plus, Trash2, Wand2 } from 'lucide-react'
 import { useState } from 'react'
 import { Controller, useFieldArray, useForm, useWatch, type Control, type FieldErrors, type UseFormRegister } from 'react-hook-form'
 import { Link, useNavigate } from 'react-router'
 import { toast } from 'sonner'
 
 import { FormField } from '@/components/common/FormField'
+import { NativeSelect } from '@/components/common/NativeSelect'
 import { QueryState } from '@/components/common/QueryState'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -17,34 +18,53 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { useApi } from '@/data/api-context'
 import { errorMessage } from '@/data/errors'
-import type { AttributeKind, AttributeValue } from '@/data/models'
+import type { AttributeKind, AttributeScope, AttributeValue, FabricCount } from '@/data/models'
 import { useAuth } from '@/features/auth/use-auth'
 
-import { categoryLabel, selectableOptions, taxRateLabel, unitLabel } from './catalog-utils'
-import { OptionSelect, type SelectOption } from './components'
-import { emptyVariant, formValuesToInput, productSchema, type ProductFormValues } from './product-form-schema'
-import { useAttributes, useCategories, useFabricCounts, useHsnCodes, useInvalidateCatalog, useTaxRates, useUnits } from './queries'
+import { ATTRIBUTE_FIELDS, ATTRIBUTE_KINDS, ATTRIBUTE_LABELS, categoryLabel, scopedAttributeValues, selectableOptions, splitBrandsByCategory, taxRateLabel, unitLabel } from './catalog-utils'
+import { OptionSelect } from './components'
+import { GenerateVariantsDialog } from './GenerateVariantsDialog'
+import { emptyVariant, formValuesToInput, productSchema, type ProductFormValues, type VariantFormValues } from './product-form-schema'
+import { useAttributes, useAttributeScopes, useBrands, useCategories, useFabricCounts, useHsnCodes, useInvalidateCatalog, useTaxRates, useUnits } from './queries'
 
-type MasterOption = SelectOption & { active: boolean }
-
-interface VariantOptions {
-  fabricCounts: MasterOption[]
-  attributes: Record<AttributeKind, MasterOption[]>
+interface VariantMasters {
+  fabricCounts: FabricCount[]
+  attributes: AttributeValue[]
+  scopes: AttributeScope[]
+  categoryId: string
 }
 
-/** Shared create/edit form. `productId` is set when editing. */
-export function ProductForm({ productId, defaultValues }: { productId?: string; defaultValues: ProductFormValues }) {
+/** A new, untouched variant row (replaced when variants are generated). */
+const isPristineNew = (v: VariantFormValues) =>
+  !v.variantId &&
+  !v.sku.trim() &&
+  !v.barcode.trim() &&
+  !v.fabricCountId &&
+  ATTRIBUTE_KINDS.every((k) => !v[ATTRIBUTE_FIELDS[k]]) &&
+  !v.retailPrice &&
+  !v.wholesalePrice
+
+/**
+ * Shared create/edit form. `productId` is set when editing. `costLoaded` is true when the product was
+ * loaded with purchase costs (costs.view) — only then is the cost column shown.
+ */
+export function ProductForm({ productId, defaultValues, costLoaded }: { productId?: string; defaultValues: ProductFormValues; costLoaded: boolean }) {
   const api = useApi()
   const { can } = useAuth()
   const navigate = useNavigate()
   const invalidate = useInvalidateCatalog()
   const canPrice = can('pricing.manage')
+  const showCost = costLoaded && can('costs.view')
+  const sendCost = showCost && canPrice
   const [serverError, setServerError] = useState<string | null>(null)
+  const [generating, setGenerating] = useState(false)
 
   const units = useUnits()
   const categories = useCategories()
   const fabricCounts = useFabricCounts()
   const attributes = useAttributes()
+  const scopes = useAttributeScopes()
+  const brands = useBrands()
   const hsnCodes = useHsnCodes()
   const taxRates = useTaxRates()
 
@@ -56,11 +76,14 @@ export function ProductForm({ productId, defaultValues }: { productId?: string; 
     setValue,
     formState: { errors, isDirty },
   } = useForm<ProductFormValues>({ resolver: zodResolver(productSchema), defaultValues })
-  const { fields, append, remove } = useFieldArray({ control, name: 'variants' })
-  const [categoryId, unitId, hsnCodeId, taxRateId] = useWatch({ control, name: ['categoryId', 'unitId', 'hsnCodeId', 'taxRateId'] })
+  const { fields, append, remove, replace } = useFieldArray({ control, name: 'variants' })
+  const [categoryId, unitId, hsnCodeId, taxRateId, brandId, code] = useWatch({
+    control,
+    name: ['categoryId', 'unitId', 'hsnCodeId', 'taxRateId', 'brandId', 'code'],
+  })
 
   const save = useMutation({
-    mutationFn: (values: ProductFormValues) => api.catalog.saveProduct(formValuesToInput(values, productId)),
+    mutationFn: (values: ProductFormValues) => api.catalog.saveProduct(formValuesToInput(values, productId, { sendCost })),
     onSuccess: async (id) => {
       setServerError(null)
       await invalidate()
@@ -74,7 +97,7 @@ export function ProductForm({ productId, defaultValues }: { productId?: string; 
     },
   })
 
-  const masters = [units, categories, fabricCounts, attributes, hsnCodes, taxRates]
+  const masters = [units, categories, fabricCounts, attributes, scopes, brands, hsnCodes, taxRates]
   const mastersLoading = masters.some((q) => q.isLoading)
   const mastersError = masters.find((q) => q.error)?.error
 
@@ -83,6 +106,13 @@ export function ProductForm({ productId, defaultValues }: { productId?: string; 
     value: c.id,
     label: categoryLabel(c, allCategories) + (c.isActive ? '' : ' (inactive)'),
   }))
+  const categoryName = allCategories.find((c) => c.id === categoryId)?.name
+  const { linked: linkedBrands, other: otherBrands } = splitBrandsByCategory(brands.data ?? [], categoryId)
+  const brandOption = (b: { id: string; name: string; isActive: boolean }) => (
+    <option key={b.id} value={b.id} disabled={!b.isActive && b.id !== brandId}>
+      {b.name + (b.isActive ? '' : ' (inactive)')}
+    </option>
+  )
   const unitOptions = (units.data ?? []).map((u) => ({ value: u.id, label: unitLabel(u) }))
   const allHsn = hsnCodes.data ?? []
   const hsnOptions = allHsn.map((h) => ({ value: h.id, label: h.description ? `${h.code} — ${h.description}` : h.code }))
@@ -92,16 +122,11 @@ export function ProductForm({ productId, defaultValues }: { productId?: string; 
     label: taxRateLabel(t) + (t.isActive ? '' : ' (inactive)'),
   }))
 
-  const attrOptions = (kind: AttributeKind): MasterOption[] =>
-    (attributes.data ?? [])
-      .filter((a: AttributeValue) => a.attribute === kind)
-      .map((a) => ({ value: a.id, label: a.value + (a.isActive ? '' : ' (inactive)'), active: a.isActive }))
-  const variantOptions: VariantOptions = {
-    fabricCounts: (fabricCounts.data ?? []).map((f) => ({ value: f.id, label: f.label + (f.isActive ? '' : ' (inactive)'), active: f.isActive })),
-    attributes: {
-      colour: attrOptions('colour'), width: attrOptions('width'), design: attrOptions('design'), quality: attrOptions('quality'),
-      size: attrOptions('size'), fabric: attrOptions('fabric'), dimension: attrOptions('dimension'), length: attrOptions('length'), gsm: attrOptions('gsm'),
-    },
+  const variantMasters: VariantMasters = {
+    fabricCounts: fabricCounts.data ?? [],
+    attributes: attributes.data ?? [],
+    scopes: scopes.data ?? [],
+    categoryId,
   }
 
   const onHsnChange = (id: string) => {
@@ -111,6 +136,12 @@ export function ProductForm({ productId, defaultValues }: { productId?: string; 
       setValue('taxRateId', hsn.defaultTaxRateId, { shouldDirty: true })
       toast.info('GST rate filled from the HSN code default')
     }
+  }
+
+  const onGenerated = (rows: VariantFormValues[]) => {
+    const kept = getValues('variants').filter((v) => !isPristineNew(v))
+    replace([...kept, ...rows])
+    toast.success(`${rows.length} variant(s) added — review and save`)
   }
 
   const unitKind = units.data?.find((u) => u.id === unitId)?.kind
@@ -139,19 +170,39 @@ export function ProductForm({ productId, defaultValues }: { productId?: string; 
             <FormField label="Name" htmlFor="name" error={errors.name?.message}>
               <Input id="name" placeholder="e.g. Cotton shirting" aria-invalid={Boolean(errors.name)} {...register('name')} />
             </FormField>
-            <FormField label="Category" htmlFor="categoryId" error={errors.categoryId?.message}>
+            <FormField
+              label="Category"
+              htmlFor="categoryId"
+              error={errors.categoryId?.message}
+              hint="Sizes and other attribute values offered below depend on the category."
+            >
               <Controller
                 control={control}
                 name="categoryId"
                 render={({ field }) => (
-                  <OptionSelect
-                    id="categoryId"
-                    value={field.value}
-                    onChange={field.onChange}
-                    options={categoryOptions}
-                    placeholder={categoryOptions.length ? 'Choose a category' : 'No categories — add one in Catalogue masters'}
-                    invalid={Boolean(errors.categoryId)}
-                  />
+                  <NativeSelect id="categoryId" value={field.value} onChange={(e) => field.onChange(e.target.value)} aria-invalid={Boolean(errors.categoryId)}>
+                    <option value="">{categoryOptions.length ? 'Choose a category' : 'No categories — add one in Catalogue masters'}</option>
+                    {categoryOptions.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                )}
+              />
+            </FormField>
+            <FormField label="Brand" htmlFor="brandId" hint="Optional. Brands linked to the category are listed first (links are edited in Catalogue masters → Brands).">
+              <Controller
+                control={control}
+                name="brandId"
+                render={({ field }) => (
+                  <NativeSelect id="brandId" value={field.value} onChange={(e) => field.onChange(e.target.value)}>
+                    <option value="">— No brand —</option>
+                    {linkedBrands.length > 0 && <optgroup label={`Brands for ${categoryName ?? 'this category'}`}>{linkedBrands.map(brandOption)}</optgroup>}
+                    {otherBrands.length > 0 && (
+                      <optgroup label={linkedBrands.length > 0 ? 'Other brands' : 'Brands'}>{otherBrands.map(brandOption)}</optgroup>
+                    )}
+                  </NativeSelect>
                 )}
               />
             </FormField>
@@ -177,10 +228,7 @@ export function ProductForm({ productId, defaultValues }: { productId?: string; 
                 )}
               />
             </FormField>
-            <FormField label="Description" htmlFor="description" error={errors.description?.message} className="md:col-span-2">
-              <Textarea id="description" rows={2} placeholder="Optional notes about this product" {...register('description')} />
-            </FormField>
-            <div className="flex items-center gap-2">
+            <div className="flex h-full items-center gap-2 md:pt-5">
               <Controller
                 control={control}
                 name="isActive"
@@ -188,6 +236,9 @@ export function ProductForm({ productId, defaultValues }: { productId?: string; 
               />
               <Label htmlFor="isActive">Active (available for sale)</Label>
             </div>
+            <FormField label="Description" htmlFor="description" error={errors.description?.message} className="md:col-span-2">
+              <Textarea id="description" rows={2} placeholder="Optional notes about this product" {...register('description')} />
+            </FormField>
           </CardContent>
         </Card>
 
@@ -233,10 +284,13 @@ export function ProductForm({ productId, defaultValues }: { productId?: string; 
           <CardHeader>
             <CardTitle>Variants</CardTitle>
             <CardDescription>
-              Each sellable combination of count, colour, width, design and quality has its own SKU and prices.
+              Each sellable combination of size, colour, design, fabric and other attributes has its own SKU and prices.
               {productId && ' Existing variants cannot be removed — switch them to inactive instead.'}
             </CardDescription>
-            <CardAction>
+            <CardAction className="flex flex-wrap gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => setGenerating(true)}>
+                <Wand2 aria-hidden /> Generate variants
+              </Button>
               <Button type="button" variant="outline" size="sm" onClick={() => append(emptyVariant())}>
                 <Plus aria-hidden /> Add variant
               </Button>
@@ -246,7 +300,7 @@ export function ProductForm({ productId, defaultValues }: { productId?: string; 
             {!canPrice && (
               <p className="flex items-start gap-2 text-sm text-muted-foreground">
                 <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
-                Prices are read-only: changing retail/wholesale prices needs the “pricing” permission (owner or manager).
+                Prices{showCost ? ' and costs' : ''} are read-only: changing them needs the “pricing” permission (owner or manager).
               </p>
             )}
             {variantsError && (
@@ -261,8 +315,9 @@ export function ProductForm({ productId, defaultValues }: { productId?: string; 
                 control={control}
                 register={register}
                 errors={errors}
-                options={variantOptions}
+                masters={variantMasters}
                 canPrice={canPrice}
+                showCost={showCost}
                 unitKind={unitKind}
                 canRemove={!field.variantId && fields.length > 1}
                 onRemove={() => remove(index)}
@@ -281,17 +336,32 @@ export function ProductForm({ productId, defaultValues }: { productId?: string; 
           </Button>
         </div>
       </form>
+      <GenerateVariantsDialog
+        open={generating}
+        onOpenChange={setGenerating}
+        productCode={code}
+        categoryId={categoryId}
+        categoryName={categoryName}
+        attributes={variantMasters.attributes}
+        scopes={variantMasters.scopes}
+        canPrice={canPrice}
+        getExisting={() => getValues('variants')}
+        onGenerate={onGenerated}
+      />
     </QueryState>
   )
 }
+
+const ATTRIBUTE_ORDER: AttributeKind[] = ['size', 'colour', 'design', 'fabric', 'width', 'length', 'dimension', 'gsm', 'quality']
 
 function VariantEditor({
   index,
   control,
   register,
   errors,
-  options,
+  masters,
   canPrice,
+  showCost,
   unitKind,
   canRemove,
   onRemove,
@@ -300,8 +370,9 @@ function VariantEditor({
   control: Control<ProductFormValues>
   register: UseFormRegister<ProductFormValues>
   errors: FieldErrors<ProductFormValues>
-  options: VariantOptions
+  masters: VariantMasters
   canPrice: boolean
+  showCost: boolean
   unitKind: 'meter' | 'piece' | undefined
   canRemove: boolean
   onRemove: () => void
@@ -312,31 +383,34 @@ function VariantEditor({
   const perUnit = unitKind === 'meter' ? ' / m' : unitKind === 'piece' ? ' / pc' : ''
   const isExisting = Boolean(useWatch({ control, name: `${p}.variantId` }))
 
-  const attrSelect = (
-    name: 'fabricCountId' | 'colourId' | 'widthId' | 'designId' | 'qualityId',
-    label: string,
-    opts: MasterOption[],
-  ) => (
-    <FormField label={label} htmlFor={id(name)} error={e?.[name]?.message}>
-      <Controller
-        control={control}
-        name={`${p}.${name}`}
-        render={({ field }) => (
-          <OptionSelect
-            id={id(name)}
-            value={field.value}
-            onChange={field.onChange}
-            options={opts.filter((o) => o.active || o.value === field.value)}
-            allowNone
-            placeholder="—"
-            invalid={Boolean(e?.[name])}
-          />
-        )}
-      />
-    </FormField>
-  )
+  const attrSelect = (kind: AttributeKind) => {
+    const name = ATTRIBUTE_FIELDS[kind]
+    return (
+      <FormField key={kind} label={ATTRIBUTE_LABELS[kind]} htmlFor={id(name)} error={e?.[name]?.message}>
+        <Controller
+          control={control}
+          name={`${p}.${name}`}
+          render={({ field }) => {
+            const options = scopedAttributeValues(masters.attributes, masters.scopes, kind, masters.categoryId, field.value)
+            const inScope = new Set(scopedAttributeValues(masters.attributes, masters.scopes, kind, masters.categoryId).map((a) => a.id))
+            return (
+              <NativeSelect id={id(name)} value={field.value} onChange={(ev) => field.onChange(ev.target.value)} aria-invalid={Boolean(e?.[name])}>
+                <option value="">—</option>
+                {options.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.value}
+                    {!a.isActive ? ' (inactive)' : !inScope.has(a.id) ? ' (other category)' : ''}
+                  </option>
+                ))}
+              </NativeSelect>
+            )
+          }}
+        />
+      </FormField>
+    )
+  }
 
-  const priceInput = (name: 'retailPrice' | 'retailMinPrice' | 'wholesalePrice' | 'wholesaleMinPrice', label: string) => (
+  const moneyInput = (name: 'purchaseCost' | 'retailPrice' | 'retailMinPrice' | 'wholesalePrice' | 'wholesaleMinPrice', label: string) => (
     <FormField label={label + perUnit} htmlFor={id(name)} error={e?.[name]?.message}>
       <Controller
         control={control}
@@ -387,17 +461,32 @@ function VariantEditor({
         )}
       </div>
       <div className="grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-5">
-        {attrSelect('fabricCountId', 'Fabric count', options.fabricCounts)}
-        {attrSelect('colourId', 'Colour', options.attributes.colour)}
-        {attrSelect('widthId', 'Width', options.attributes.width)}
-        {attrSelect('designId', 'Design', options.attributes.design)}
-        {attrSelect('qualityId', 'Quality', options.attributes.quality)}
+        {ATTRIBUTE_ORDER.map(attrSelect)}
+        <FormField label="Fabric count" htmlFor={id('fabricCountId')} error={e?.fabricCountId?.message}>
+          <Controller
+            control={control}
+            name={`${p}.fabricCountId`}
+            render={({ field }) => (
+              <NativeSelect id={id('fabricCountId')} value={field.value} onChange={(ev) => field.onChange(ev.target.value)}>
+                <option value="">—</option>
+                {masters.fabricCounts
+                  .filter((f) => f.isActive || f.id === field.value)
+                  .map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.label + (f.isActive ? '' : ' (inactive)')}
+                    </option>
+                  ))}
+              </NativeSelect>
+            )}
+          />
+        </FormField>
       </div>
-      <div className="grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {priceInput('retailPrice', 'Retail price')}
-        {priceInput('retailMinPrice', 'Retail minimum')}
-        {priceInput('wholesalePrice', 'Wholesale price')}
-        {priceInput('wholesaleMinPrice', 'Wholesale minimum')}
+      <div className={`grid items-start gap-4 sm:grid-cols-2 ${showCost ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
+        {showCost && moneyInput('purchaseCost', 'Purchase cost')}
+        {moneyInput('retailPrice', 'Retail price')}
+        {moneyInput('retailMinPrice', 'Retail minimum')}
+        {moneyInput('wholesalePrice', 'Wholesale price')}
+        {moneyInput('wholesaleMinPrice', 'Wholesale minimum')}
       </div>
     </fieldset>
   )

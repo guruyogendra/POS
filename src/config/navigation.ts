@@ -36,13 +36,13 @@ export const NAV_ITEMS: NavItem[] = [
   { path: '/invoices', label: 'Invoices', icon: FileText, description: 'Issued invoices, preview and cancellation.', phase: 3, anyOf: ['sales.view', 'credit.view'] },
   { path: '/products', label: 'Products', icon: Package, description: 'Textile catalogue: fabrics, counts, variants and prices.', phase: 1, anyOf: ['catalog.view'] },
   { path: '/inventory', label: 'Inventory', icon: Boxes, description: 'Rolls, meter and piece stock, movements, transfers.', phase: 2, anyOf: ['inventory.view'] },
-  { path: '/warehouses', label: 'Warehouses', icon: Warehouse, description: 'Warehouses and locations.', phase: 2, anyOf: ['inventory.view', 'warehouses.manage'] },
+  { path: '/warehouses', label: 'Locations', icon: Warehouse, description: 'Warehouses and retail shop locations.', phase: 2, anyOf: ['inventory.view', 'warehouses.manage'] },
   { path: '/customers', label: 'Customers', icon: Users, description: 'Customers, credit terms and ledgers.', phase: 4, anyOf: ['customers.view'] },
   { path: '/credit', label: 'Credit & dues', icon: CreditCard, description: 'Receivables, due dates, overdue interest.', phase: 4, anyOf: ['credit.view'] },
   { path: '/payments', label: 'Payments', icon: Wallet, description: 'Receipts and payment verification.', phase: 5, anyOf: ['payments.record', 'payments.verify', 'credit.view'] },
   { path: '/suppliers', label: 'Suppliers', icon: Truck, description: 'Supplier master.', phase: 6, anyOf: ['suppliers.view'] },
   { path: '/purchases', label: 'Purchases', icon: ShoppingCart, description: 'Purchase orders, goods receipt and purchase bills.', phase: 6, anyOf: ['suppliers.view'], planned: true },
-  { path: '/reports', label: 'Analytics', icon: BarChart3, description: 'Sales, stock, receivables and margin analytics.', phase: 7, anyOf: ['reports.view'], planned: true },
+  { path: '/reports', label: 'Reports', icon: BarChart3, description: 'Inventory reports: retail vs warehouse stock, low stock, transfers, adjustments, valuation.', phase: 7, anyOf: ['reports.view', 'inventory.view'] },
   { path: '/settings', label: 'Settings', icon: Settings, description: 'Business profile, GST, invoices, credit rules, staff.', phase: 1, anyOf: ['settings.view', 'users.view'] },
 ]
 

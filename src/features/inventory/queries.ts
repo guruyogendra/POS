@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
 
 import { useApi } from '@/data/api-context'
-import type { RollFilters } from '@/data/models'
+import type { RollFilters, StockMovement, TransferStatus } from '@/data/models'
 import { todayInIndia } from '@/domain/dates'
 import { toMilli, type Milli } from '@/domain/quantity'
 
@@ -10,7 +10,13 @@ export const inventoryKeys = {
   all: ['inventory'] as const,
   rolls: (filters: RollFilters) => ['inventory', 'rolls', filters] as const,
   stockLevels: (warehouseId?: string) => ['inventory', 'stock-levels', warehouseId ?? 'all'] as const,
-  movements: (filters: { rollId?: string; variantId?: string; limit?: number }) => ['inventory', 'movements', filters] as const,
+  movements: (filters: { rollId?: string; variantId?: string; warehouseId?: string; types?: StockMovement['type'][]; since?: string; limit?: number }) =>
+    ['inventory', 'movements', filters] as const,
+  myLocations: ['inventory', 'my-locations'] as const,
+  transfers: (filters: { status?: TransferStatus[]; since?: string }) => ['inventory', 'transfers', 'list', filters] as const,
+  transfer: (id: string) => ['inventory', 'transfers', 'detail', id] as const,
+  lowStock: ['inventory', 'low-stock'] as const,
+  reorderLevels: ['inventory', 'reorder-levels'] as const,
   variantPicker: (uom: string, search: string) => ['inventory', 'variant-picker', uom, search] as const,
   remnantThreshold: ['inventory', 'remnant-threshold'] as const,
 }
@@ -24,6 +30,17 @@ export function useWarehouses() {
 
 export function useActiveWarehouses() {
   const q = useWarehouses()
+  return { ...q, data: q.data?.filter((w) => w.isActive) }
+}
+
+/** Locations the signed-in user may access (database-enforced) — use for every location picker. */
+export function useMyLocations() {
+  const api = useApi()
+  return useQuery({ queryKey: inventoryKeys.myLocations, queryFn: () => api.locations.mine(), staleTime: 60_000 })
+}
+
+export function useActiveMyLocations() {
+  const q = useMyLocations()
   return { ...q, data: q.data?.filter((w) => w.isActive) }
 }
 

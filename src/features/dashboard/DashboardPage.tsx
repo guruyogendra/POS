@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, Boxes, CreditCard, Package, ReceiptIndianRupee, Wallet } from 'lucide-react'
+import { AlertTriangle, ArrowLeftRight, Boxes, CalendarClock, CreditCard, Package, PackageMinus, ReceiptIndianRupee, Wallet } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 
@@ -10,9 +10,10 @@ import { useApi } from '@/data/api-context'
 import { todayInIndia } from '@/domain/dates'
 import { ROLE_LABELS } from '@/domain/permissions'
 import { useAuth } from '@/features/auth/use-auth'
-import { formatCurrency, formatQuantity } from '@/lib/format'
+import { stockSummary, isReplenishmentDue } from '@/features/reports/report-logic'
+import { formatCurrency, formatStock } from '@/lib/format'
 
-function Stat({ title, value, hint, icon, to }: { title: string; value: ReactNode; hint?: string; icon: ReactNode; to?: string }) {
+function Stat({ title, value, hint, icon, to }: { title: string; value: ReactNode; hint?: ReactNode; icon: ReactNode; to?: string }) {
   const body = (
     <Card className="h-full transition-colors hover:bg-muted/40">
       <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
@@ -21,7 +22,7 @@ function Stat({ title, value, hint, icon, to }: { title: string; value: ReactNod
       </CardHeader>
       <CardContent>
         <div className="text-2xl font-semibold tabular-nums">{value}</div>
-        {hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
+        {hint && <div className="mt-1 text-xs text-muted-foreground">{hint}</div>}
       </CardContent>
     </Card>
   )
@@ -49,12 +50,34 @@ export function DashboardPage() {
     enabled: can('payments.verify') || can('payments.record'),
   })
   const catalog = useQuery({ queryKey: ['dashboard', 'catalog'], queryFn: () => api.catalog.listItems(), enabled: can('catalog.view') })
+  // Location-scoped by the database: each role only gets the locations it may see.
+  const position = useQuery({ queryKey: ['dashboard', 'inventory-position'], queryFn: () => api.reports.inventoryPosition(), enabled: can('inventory.view') })
+  const lowStock = useQuery({ queryKey: ['dashboard', 'low-stock'], queryFn: () => api.reorder.lowStock(), enabled: can('inventory.view') })
+  const canApprove = can('transfers.approve')
+  const canTransfer = can('inventory.transfer')
+  const openTransfers = useQuery({
+    queryKey: ['dashboard', 'open-transfers'],
+    queryFn: () => api.transfers.list({ status: ['requested', 'approved'] }),
+    enabled: canApprove || canTransfer,
+  })
+  const monthStart = `${today.slice(0, 7)}-01`
+  const settings = useQuery({ queryKey: ['settings'], queryFn: () => api.settings.get(), enabled: canApprove || canTransfer })
+  const replenishmentDay = settings.data?.replenishmentDayOfMonth ?? null
+  const monthTransfers = useQuery({
+    queryKey: ['dashboard', 'transfers-this-month', monthStart],
+    queryFn: () => api.transfers.list({ since: monthStart, limit: 1000 }),
+    enabled: (canApprove || canTransfer) && replenishmentDay !== null,
+  })
 
   const todays = (invoices.data ?? []).filter((i) => i.invoiceDate === today && i.status === 'issued')
   const openCredit = (invoices.data ?? []).filter((i) => i.isCreditSale && i.status === 'issued' && i.outstanding > 0)
   const overdue = openCredit.filter((i) => i.dueDate && i.dueDate < today)
   const remnants = (rolls.data ?? []).filter((r) => r.status === 'remnant')
-  const meters = (rolls.data ?? []).reduce((s, r) => s + r.remainingLength, 0)
+  const stock = stockSummary(position.data ?? [])
+  const stockTypes = new Set((position.data ?? []).map((r) => r.locationType))
+  const awaitingApproval = (openTransfers.data ?? []).filter((t) => t.status === 'requested').length
+  const awaitingDispatch = (openTransfers.data ?? []).filter((t) => t.status === 'approved').length
+  const replenishmentDue = monthTransfers.isSuccess && isReplenishmentDue(replenishmentDay, today, monthTransfers.data)
 
   return (
     <>
@@ -106,10 +129,63 @@ export function DashboardPage() {
         )}
         {can('inventory.view') && (
           <Stat
-            title="Fabric in stock"
-            value={`${formatQuantity(meters)} m`}
-            hint={`${rolls.data?.length ?? 0} rolls · ${remnants.length} remnant(s)`}
+            title="Stock on hand"
+            value={
+              <span className="flex flex-col">
+                <span>{formatStock(stock.total.meters, 'meter')}</span>
+                {stock.total.pieces !== 0 && <span className="text-lg">{formatStock(stock.total.pieces, 'piece')}</span>}
+              </span>
+            }
+            hint={
+              <>
+                {stockTypes.has('retail') && (
+                  <p>
+                    Retail shop: {formatStock(stock.retail.meters, 'meter')} · {formatStock(stock.retail.pieces, 'piece')}
+                  </p>
+                )}
+                {stockTypes.has('warehouse') && (
+                  <p>
+                    Warehouse: {formatStock(stock.warehouse.meters, 'meter')} · {formatStock(stock.warehouse.pieces, 'piece')}
+                  </p>
+                )}
+                <p>
+                  {rolls.data?.length ?? 0} rolls · {remnants.length} remnant(s)
+                </p>
+              </>
+            }
             icon={<Boxes className="size-4" />}
+            to="/reports"
+          />
+        )}
+        {can('inventory.view') && (
+          <Stat
+            title="Low stock"
+            value={lowStock.data?.length ?? 0}
+            hint="Items below their reorder level at your locations"
+            icon={<PackageMinus className="size-4" />}
+            to="/reports?tab=low-stock"
+          />
+        )}
+        {(canApprove || canTransfer) && (
+          <Stat
+            title="Transfers awaiting action"
+            value={(canApprove ? awaitingApproval : 0) + (canTransfer ? awaitingDispatch : 0)}
+            hint={
+              <>
+                {canApprove && <p>{awaitingApproval} requested — awaiting approval</p>}
+                {canTransfer && <p>{awaitingDispatch} approved — awaiting dispatch</p>}
+              </>
+            }
+            icon={<ArrowLeftRight className="size-4" />}
+            to="/reports?tab=transfers"
+          />
+        )}
+        {replenishmentDue && (
+          <Stat
+            title="Monthly replenishment due"
+            value="Not requested yet"
+            hint={`Reminder day: ${replenishmentDay} of each month. No warehouse → retail transfer has been requested this month yet. Reminder only — nothing is created automatically.`}
+            icon={<CalendarClock className="size-4" />}
             to="/inventory"
           />
         )}

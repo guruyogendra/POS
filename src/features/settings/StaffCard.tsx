@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { UserPlus } from 'lucide-react'
+import { MapPin, UserPlus } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 
@@ -15,8 +15,12 @@ import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useApi } from '@/data/api-context'
 import { errorMessage } from '@/data/errors'
+import type { StaffMember } from '@/data/models'
 import { ROLE_LABELS, ROLES, isAppRole, type AppRole } from '@/domain/permissions'
 import { useAuth } from '@/features/auth/use-auth'
+
+import { useStaffLocations } from './staff-locations'
+import { StaffLocationsCell, StaffLocationsDialog, StaffLocationsHelp } from './StaffLocations'
 
 export function StaffCard() {
   const api = useApi()
@@ -27,6 +31,8 @@ export function StaffCard() {
   const [form, setForm] = useState({ email: '', fullName: '', role: 'cashier' as AppRole })
   const [error, setError] = useState<string | null>(null)
   const canManage = can('users.manage')
+  const locations = useStaffLocations()
+  const [editingLocations, setEditingLocations] = useState<StaffMember | null>(null)
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['settings', 'staff'] })
   const add = useMutation({
@@ -72,6 +78,7 @@ export function StaffCard() {
                 <TableHead>Name</TableHead>
                 <TableHead>Email</TableHead>
                 <TableHead>Role</TableHead>
+                <TableHead>Locations</TableHead>
                 <TableHead>Active</TableHead>
               </TableRow>
             </TableHeader>
@@ -100,6 +107,16 @@ export function StaffCard() {
                     )}
                   </TableCell>
                   <TableCell>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <StaffLocationsCell member={m} data={locations} />
+                      {canManage && (m.role === 'manager' || m.role === 'warehouse_staff' || m.role === 'cashier') && (
+                        <Button size="sm" variant="ghost" aria-label={`Locations for ${m.fullName}`} onClick={() => setEditingLocations(m)}>
+                          <MapPin /> Locations
+                        </Button>
+                      )}
+                    </div>
+                  </TableCell>
+                  <TableCell>
                     <Switch
                       aria-label={`Active: ${m.fullName}`}
                       checked={m.isActive}
@@ -112,7 +129,10 @@ export function StaffCard() {
             </TableBody>
           </Table>
         </QueryState>
+        <StaffLocationsHelp />
       </CardContent>
+
+      <StaffLocationsDialog member={editingLocations} data={locations} onClose={() => setEditingLocations(null)} />
 
       <Dialog open={adding} onOpenChange={setAdding}>
         <DialogContent>

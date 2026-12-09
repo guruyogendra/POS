@@ -14,7 +14,8 @@ import { useApi } from '@/data/api-context'
 import { errorMessage } from '@/data/errors'
 import { formatStock } from '@/lib/format'
 
-import { inventoryKeys, piecesError, useActiveWarehouses, useInvalidateStock } from './queries'
+import { inventoryKeys, piecesError, useActiveMyLocations, useInvalidateStock } from './queries'
+import { locationLabel } from './channels'
 import { FormError, RollStatusBadge } from './ui'
 
 export function TransferDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
@@ -28,7 +29,7 @@ export function TransferDialog({ open, onOpenChange }: { open: boolean; onOpenCh
 function TransferForm({ onClose }: { onClose: () => void }) {
   const api = useApi()
   const invalidate = useInvalidateStock()
-  const warehouses = useActiveWarehouses()
+  const warehouses = useActiveMyLocations()
   const [fromId, setFromId] = useState('')
   const [toId, setToId] = useState('')
   const [rollSearch, setRollSearch] = useState('')
@@ -93,8 +94,8 @@ function TransferForm({ onClose }: { onClose: () => void }) {
   const submit = (e: FormEvent) => {
     e.preventDefault()
     setError(null)
-    if (!fromId || !toId) return setError('Choose both warehouses')
-    if (fromId === toId) return setError('Source and destination warehouses must differ')
+    if (!fromId || !toId) return setError('Choose both locations')
+    if (fromId === toId) return setError('Source and destination must differ')
     if (Object.keys(pieceErrors).length) return setError('Fix the piece quantities')
     if (rollIds.size === 0 && pieceItems.length === 0) return setError('Select at least one roll or piece item')
     mutation.mutate()
@@ -103,29 +104,32 @@ function TransferForm({ onClose }: { onClose: () => void }) {
   return (
     <form onSubmit={submit} noValidate className="grid gap-4">
       <DialogHeader>
-        <DialogTitle>Transfer stock</DialogTitle>
-        <DialogDescription>Move rolls and piece stock between warehouses.</DialogDescription>
+        <DialogTitle>Direct transfer (immediate)</DialogTitle>
+        <DialogDescription>
+          Moves rolls and piece stock between locations right now, without the request → approve → dispatch → receive workflow. For
+          monthly replenishment use a transfer request instead.
+        </DialogDescription>
       </DialogHeader>
       <div className="grid items-end gap-3 sm:grid-cols-[1fr_auto_1fr]">
-        <FormField label="From warehouse" htmlFor="tr-from">
+        <FormField label="From location" htmlFor="tr-from">
           <NativeSelect id="tr-from" value={fromId} onChange={(e) => changeFrom(e.target.value)}>
             <option value="">Select…</option>
             {warehouses.data?.map((w) => (
               <option key={w.id} value={w.id}>
-                {w.code} — {w.name}
+                {locationLabel(w)}
               </option>
             ))}
           </NativeSelect>
         </FormField>
         <ArrowRight className="mb-2.5 hidden size-4 text-muted-foreground sm:block" aria-hidden />
-        <FormField label="To warehouse" htmlFor="tr-to">
+        <FormField label="To location" htmlFor="tr-to">
           <NativeSelect id="tr-to" value={toId} onChange={(e) => setToId(e.target.value)}>
             <option value="">Select…</option>
             {warehouses.data
               ?.filter((w) => w.id !== fromId)
               .map((w) => (
                 <option key={w.id} value={w.id}>
-                  {w.code} — {w.name}
+                  {locationLabel(w)}
                 </option>
               ))}
           </NativeSelect>
@@ -149,7 +153,7 @@ function TransferForm({ onClose }: { onClose: () => void }) {
             </div>
             <QueryState isLoading={rolls.isLoading} error={rolls.error}>
               {visibleRolls.length === 0 ? (
-                <p className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">No available rolls in this warehouse.</p>
+                <p className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">No available rolls at this location.</p>
               ) : (
                 <ul className="max-h-56 divide-y overflow-y-auto rounded-md border">
                   {visibleRolls.map((r) => (
@@ -176,7 +180,7 @@ function TransferForm({ onClose }: { onClose: () => void }) {
             </h3>
             <QueryState isLoading={levels.isLoading} error={levels.error}>
               {pieces.length === 0 ? (
-                <p className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">No piece stock in this warehouse.</p>
+                <p className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">No piece stock at this location.</p>
               ) : (
                 <ul className="max-h-56 divide-y overflow-y-auto rounded-md border">
                   {pieces.map((p) => (
@@ -215,7 +219,7 @@ function TransferForm({ onClose }: { onClose: () => void }) {
           Cancel
         </Button>
         <Button type="submit" disabled={mutation.isPending}>
-          Transfer
+          Transfer now
         </Button>
       </DialogFooter>
     </form>

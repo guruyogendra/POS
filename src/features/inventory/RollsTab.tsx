@@ -2,7 +2,6 @@ import { useQuery } from '@tanstack/react-query'
 import { History, Ruler, Search, Tag, TriangleAlert } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 
-import { NativeSelect } from '@/components/common/NativeSelect'
 import { EmptyState, QueryState } from '@/components/common/QueryState'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -14,13 +13,15 @@ import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { formatDate, formatStock } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
+import { channelWarehouseId, filterByChannel, type ChannelFilter } from './channels'
 import { ROLL_STATUS_LABELS } from './labels'
-import { indiaDate, inventoryKeys, useWarehouses } from './queries'
+import { indiaDate, inventoryKeys } from './queries'
 import { AdjustRollDialog, RecordDamageDialog } from './RollActionDialogs'
 import { RollMovementsSheet } from './RollMovementsSheet'
-import { RemainingBar, RollStatusBadge, ToggleChip } from './ui'
+import { LocationTypeBadge, RemainingBar, RollStatusBadge, ToggleChip } from './ui'
 
-const ALL_STATUSES: RollStatus[] = ['available', 'remnant', 'depleted', 'damaged']
+const ALL_STATUSES: RollStatus[] = ['available', 'remnant', 'in_transit', 'depleted', 'damaged']
+const SELLABLE: RollStatus[] = ['available', 'remnant']
 
 function RowAction({ label, onClick, disabled, children }: { label: string; onClick: () => void; disabled?: boolean; children: ReactNode }) {
   return (
@@ -30,16 +31,14 @@ function RowAction({ label, onClick, disabled, children }: { label: string; onCl
   )
 }
 
-export function RollsTab({ onPrintLabel }: { onPrintLabel: (roll: Roll) => void }) {
+export function RollsTab({ channel, onPrintLabel }: { channel: ChannelFilter; onPrintLabel: (roll: Roll) => void }) {
   const api = useApi()
   const { can } = useAuth()
   const canAdjust = can('inventory.adjust')
-  const warehouses = useWarehouses()
   const [search, setSearch] = useState('')
-  const [warehouseId, setWarehouseId] = useState('')
-  const [statuses, setStatuses] = useState<RollStatus[]>(['available', 'remnant'])
+  const [statuses, setStatuses] = useState<RollStatus[]>(['available', 'remnant', 'in_transit'])
   const term = useDebouncedValue(search.trim(), 300)
-  const filters = { search: term, warehouseId: warehouseId || undefined, statuses: statuses.length ? statuses : ALL_STATUSES, limit: 500 }
+  const filters = { search: term, warehouseId: channelWarehouseId(channel), statuses: statuses.length ? statuses : ALL_STATUSES, limit: 500 }
   const rolls = useQuery({ queryKey: inventoryKeys.rolls(filters), queryFn: () => api.inventory.listRolls(filters) })
 
   const [damageRoll, setDamageRoll] = useState<Roll | null>(null)
@@ -47,8 +46,9 @@ export function RollsTab({ onPrintLabel }: { onPrintLabel: (roll: Roll) => void 
   const [historyRoll, setHistoryRoll] = useState<Roll | null>(null)
 
   const toggleStatus = (s: RollStatus) => setStatuses((prev) => (prev.includes(s) ? prev.filter((x) => x !== s) : [...prev, s]))
-  const list = rolls.data ?? []
-  const totalMeters = list.filter((r) => r.status === 'available' || r.status === 'remnant').reduce((s, r) => s + r.remainingLength, 0)
+  const list = filterByChannel(rolls.data ?? [], channel)
+  const totalMeters = list.filter((r) => SELLABLE.includes(r.status)).reduce((s, r) => s + r.remainingLength, 0)
+  const inTransit = list.filter((r) => r.status === 'in_transit')
 
   return (
     <div className="grid gap-4">
@@ -63,14 +63,6 @@ export function RollsTab({ onPrintLabel }: { onPrintLabel: (roll: Roll) => void 
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
-        <NativeSelect className="w-56" aria-label="Filter by warehouse" value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)}>
-          <option value="">All warehouses</option>
-          {warehouses.data?.map((w) => (
-            <option key={w.id} value={w.id}>
-              {w.code} — {w.name}
-            </option>
-          ))}
-        </NativeSelect>
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Roll status">
           {ALL_STATUSES.map((s) => (
             <ToggleChip key={s} pressed={statuses.includes(s)} onToggle={() => toggleStatus(s)}>
@@ -82,13 +74,22 @@ export function RollsTab({ onPrintLabel }: { onPrintLabel: (roll: Roll) => void 
 
       <QueryState isLoading={rolls.isLoading} error={rolls.error} onRetry={() => void rolls.refetch()}>
         {list.length === 0 ? (
-          <EmptyState title="No rolls found" description="Try a different search, warehouse or status filter." />
+          <EmptyState title="No rolls found" description="Try a different search, location or status filter." />
         ) : (
           <>
             <p className="text-sm text-muted-foreground">
               {list.length} roll{list.length === 1 ? '' : 's'}
               {list.length >= 500 && ' (first 500 shown — refine the filters)'} · sellable{' '}
               <span className="font-medium text-foreground tabular-nums">{formatStock(totalMeters, 'meter')}</span>
+              {inTransit.length > 0 && (
+                <>
+                  {' '}
+                  · in transit (not sellable){' '}
+                  <span className="font-medium text-sky-800 tabular-nums dark:text-sky-200">
+                    {inTransit.length} roll{inTransit.length === 1 ? '' : 's'}, {formatStock(inTransit.reduce((s, r) => s + r.remainingLength, 0), 'meter')}
+                  </span>
+                </>
+              )}
             </p>
             <div className="rounded-md border">
               <Table>
@@ -96,7 +97,7 @@ export function RollsTab({ onPrintLabel }: { onPrintLabel: (roll: Roll) => void 
                   <TableRow>
                     <TableHead>Roll code</TableHead>
                     <TableHead>Product</TableHead>
-                    <TableHead>Warehouse</TableHead>
+                    <TableHead>Location</TableHead>
                     <TableHead className="text-right">Original</TableHead>
                     <TableHead className="text-right">Remaining</TableHead>
                     <TableHead>Status</TableHead>
@@ -108,14 +109,22 @@ export function RollsTab({ onPrintLabel }: { onPrintLabel: (roll: Roll) => void 
                 </TableHeader>
                 <TableBody>
                   {list.map((r) => (
-                    <TableRow key={r.id} data-roll-code={r.rollCode} className={cn(r.status === 'remnant' && 'bg-amber-50/60 dark:bg-amber-950/20')}>
+                    <TableRow key={r.id} data-roll-code={r.rollCode} className={cn(
+                        r.status === 'remnant' && 'bg-amber-50/60 dark:bg-amber-950/20',
+                        r.status === 'in_transit' && 'bg-sky-50/70 text-muted-foreground italic dark:bg-sky-950/20',
+                      )}
+                      data-status={r.status}
+                    >
                       <TableCell className="font-mono font-medium">{r.rollCode}</TableCell>
                       <TableCell>
                         <div className="max-w-56 truncate">{r.productName}</div>
                         <div className="font-mono text-xs text-muted-foreground">{r.sku}</div>
                       </TableCell>
                       <TableCell>
-                        {r.warehouseName}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {r.warehouseName}
+                          <LocationTypeBadge type={r.locationType} />
+                        </div>
                         {r.locationCode && <div className="text-xs text-muted-foreground">Loc. {r.locationCode}</div>}
                       </TableCell>
                       <TableCell className="text-right tabular-nums text-muted-foreground">{formatStock(r.originalLength, 'meter')}</TableCell>
@@ -127,6 +136,7 @@ export function RollsTab({ onPrintLabel }: { onPrintLabel: (roll: Roll) => void 
                       </TableCell>
                       <TableCell>
                         <RollStatusBadge status={r.status} />
+                        {r.status === 'in_transit' && <div className="mt-1 text-xs not-italic">Not sellable</div>}
                       </TableCell>
                       <TableCell className="whitespace-nowrap">{formatDate(indiaDate(r.receivedAt))}</TableCell>
                       <TableCell>
@@ -136,11 +146,13 @@ export function RollsTab({ onPrintLabel }: { onPrintLabel: (roll: Roll) => void 
                               <RowAction
                                 label={`Record damage on ${r.rollCode}`}
                                 onClick={() => setDamageRoll(r)}
-                                disabled={r.status === 'damaged' || r.status === 'depleted'}
+                                disabled={r.status === 'damaged' || r.status === 'depleted' || r.status === 'in_transit'}
                               >
                                 <TriangleAlert aria-hidden />
                               </RowAction>
-                              <RowAction label={`Adjust remaining length of ${r.rollCode}`} onClick={() => setAdjustRoll(r)} disabled={r.status === 'damaged'}>
+                              <RowAction label={`Adjust remaining length of ${r.rollCode}`} onClick={() => setAdjustRoll(r)}
+                                disabled={r.status === 'damaged' || r.status === 'in_transit'}
+                              >
                                 <Ruler aria-hidden />
                               </RowAction>
                             </>

@@ -1,10 +1,12 @@
 import type { ReactNode } from 'react'
 
+import { LocationTypeBadge } from '@/components/common/LocationTypeBadge'
 import { Badge } from '@/components/ui/badge'
-import type { RollStatus, StockMovementType } from '@/data/models'
+import type { LocationType, RollStatus, StockMovementType, TransferStatus } from '@/data/models'
 import { cn } from '@/lib/utils'
 
 import { MOVEMENT_LABELS, ROLL_STATUS_LABELS } from './labels'
+import { TRANSFER_STATUS_LABELS } from './transfers'
 
 
 const ROLL_STATUS_CLASS: Record<RollStatus, string> = {
@@ -19,6 +21,32 @@ export function RollStatusBadge({ status }: { status: RollStatus }) {
   return <Badge className={ROLL_STATUS_CLASS[status]}>{ROLL_STATUS_LABELS[status]}</Badge>
 }
 
+/** Location name with its type badge; unknown (inaccessible) locations show as "Other location". */
+export function LocationCell({ name, type }: { name: string | null | undefined; type: LocationType | null | undefined }) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      <span>{name ?? <span className="text-muted-foreground">Other location</span>}</span>
+      <LocationTypeBadge type={type} />
+    </span>
+  )
+}
+
+const TRANSFER_STATUS_CLASS: Record<TransferStatus, string> = {
+  requested: 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-100',
+  approved: 'bg-blue-100 text-blue-900 dark:bg-blue-900/40 dark:text-blue-100',
+  dispatched: 'bg-sky-100 text-sky-900 dark:bg-sky-900/40 dark:text-sky-100',
+  received: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200',
+  rejected: 'bg-destructive/10 text-destructive',
+  cancelled: 'bg-muted text-muted-foreground',
+}
+
+export function TransferStatusBadge({ status }: { status: TransferStatus }) {
+  return (
+    <Badge className={TRANSFER_STATUS_CLASS[status]} data-transfer-status={status}>
+      {TRANSFER_STATUS_LABELS[status]}
+    </Badge>
+  )
+}
 
 const MOVEMENT_CLASS: Record<StockMovementType, string> = {
   receipt: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200',
@@ -87,3 +115,5 @@ export function FormError({ message }: { message: string | null | undefined }) {
     </p>
   )
 }
+
+export { LocationTypeBadge }

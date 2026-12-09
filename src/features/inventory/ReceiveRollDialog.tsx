@@ -17,14 +17,15 @@ import { errorMessage } from '@/data/errors'
 import { useAuth } from '@/features/auth/use-auth'
 import { formatStock } from '@/lib/format'
 
-import { meterError, supplierKeys, useActiveWarehouses, useInvalidateStock } from './queries'
+import { meterError, supplierKeys, useActiveMyLocations, useInvalidateStock } from './queries'
+import { locationLabel } from './channels'
 import { FormError } from './ui'
 import { VariantPicker } from './VariantPicker'
 
 const schema = z
   .object({
     variantId: z.string().min(1, { error: 'Choose a product' }),
-    warehouseId: z.string().min(1, { error: 'Choose a warehouse' }),
+    warehouseId: z.string().min(1, { error: 'Choose a location' }),
     length: z.string(),
     rollCode: z
       .string()
@@ -105,7 +106,7 @@ function ReceiveRollForm({ onCancel, onReceived }: { onCancel: () => void; onRec
   const api = useApi()
   const { can } = useAuth()
   const invalidate = useInvalidateStock()
-  const warehouses = useActiveWarehouses()
+  const warehouses = useActiveMyLocations()
   const suppliers = useQuery({
     queryKey: supplierKeys.list(''),
     queryFn: () => api.suppliers.list(),
@@ -148,12 +149,12 @@ function ReceiveRollForm({ onCancel, onReceived }: { onCancel: () => void; onRec
         />
       </FormField>
       <div className="grid gap-4 sm:grid-cols-2">
-        <FormField label="Warehouse" htmlFor="rr-warehouse" error={errors.warehouseId?.message}>
+        <FormField label="Location" htmlFor="rr-warehouse" error={errors.warehouseId?.message}>
           <NativeSelect id="rr-warehouse" aria-invalid={!!errors.warehouseId} {...form.register('warehouseId')}>
             <option value="">Select…</option>
             {warehouses.data?.map((w) => (
               <option key={w.id} value={w.id}>
-                {w.code} — {w.name}
+                {locationLabel(w)}
               </option>
             ))}
           </NativeSelect>

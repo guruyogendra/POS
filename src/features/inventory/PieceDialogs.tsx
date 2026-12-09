@@ -15,14 +15,15 @@ import { errorMessage } from '@/data/errors'
 import type { StockLevel } from '@/data/models'
 import { formatStock } from '@/lib/format'
 
-import { piecesError, useActiveWarehouses, useInvalidateStock } from './queries'
+import { piecesError, useActiveMyLocations, useInvalidateStock } from './queries'
+import { locationLabel } from './channels'
 import { FormError } from './ui'
 import { VariantPicker } from './VariantPicker'
 
 const receiveSchema = z
   .object({
     variantId: z.string().min(1, { error: 'Choose a product' }),
-    warehouseId: z.string().min(1, { error: 'Choose a warehouse' }),
+    warehouseId: z.string().min(1, { error: 'Choose a location' }),
     quantity: z.string(),
     reference: z.string().trim().max(100, { error: 'At most 100 characters' }),
   })
@@ -43,7 +44,7 @@ export function ReceivePiecesDialog({ open, onOpenChange }: { open: boolean; onO
 function ReceivePiecesForm({ onClose }: { onClose: () => void }) {
   const api = useApi()
   const invalidate = useInvalidateStock()
-  const warehouses = useActiveWarehouses()
+  const warehouses = useActiveMyLocations()
   const form = useForm<ReceiveValues>({
     resolver: zodResolver(receiveSchema),
     defaultValues: { variantId: '', warehouseId: '', quantity: '', reference: '' },
@@ -73,12 +74,12 @@ function ReceivePiecesForm({ onClose }: { onClose: () => void }) {
         />
       </FormField>
       <div className="grid gap-4 sm:grid-cols-2">
-        <FormField label="Warehouse" htmlFor="rp-warehouse" error={errors.warehouseId?.message}>
+        <FormField label="Location" htmlFor="rp-warehouse" error={errors.warehouseId?.message}>
           <NativeSelect id="rp-warehouse" aria-invalid={!!errors.warehouseId} {...form.register('warehouseId')}>
             <option value="">Select…</option>
             {warehouses.data?.map((w) => (
               <option key={w.id} value={w.id}>
-                {w.code} — {w.name}
+                {locationLabel(w)}
               </option>
             ))}
           </NativeSelect>
