@@ -1,16 +1,16 @@
 /**
  * Executes an ImportPlan against the ERP API. Every write goes through the
- * normal database functions (save_product, suggest_prices, brand/attribute
+ * normal database functions (save_product, suggest_prices, attribute
  * inserts), so RLS and permission checks still apply server-side.
- * Never posts stock; never writes a live price for a suggestion.
+ * Never posts stock; never writes a live price for a suggestion; never creates
+ * brands, categories, HSN codes or GST rates (unknown ones are rejected in the preview).
  */
-import type { AttributeKind, AttributeValue, Brand, PriceTier, ProductDetail, ProductInput, VariantInput } from '@/data/models'
+import type { AttributeKind, AttributeValue, PriceTier, ProductDetail, ProductInput, VariantInput } from '@/data/models'
 
 import type { ImportPlan, PlannedVariant, ProductPlan } from './catalog-import'
 
 /** The subset of ErpApi used by the import (structural, so tests can pass a fake). */
 export interface ImportApi {
-  brands: { save(organizationId: string, input: Omit<Brand, 'id'> & { id?: string }): Promise<string> }
   attributeScopes: { set(organizationId: string, attributeValueId: string, categoryIds: string[]): Promise<void> }
   catalog: {
     saveAttribute(organizationId: string, input: Omit<AttributeValue, 'id'> & { id?: string }): Promise<void>
@@ -39,7 +39,6 @@ export interface ImportSummary {
   variantsUnchanged: number
   livePricesSet: number
   suggestionsCreated: number
-  brandsCreated: string[]
   attributesCreated: string[]
   skipped: { line: number; reason: string }[]
   failures: { productCode: string; lines: number[]; message: string }[]
@@ -107,23 +106,15 @@ export async function runImport(api: ImportApi, plan: ImportPlan, ctx: ImportRun
     variantsUnchanged: 0,
     livePricesSet: 0,
     suggestionsCreated: 0,
-    brandsCreated: [],
     attributesCreated: [],
     skipped: [...plan.skipped],
     failures: [],
   }
   const org = ctx.organizationId
 
-  // 1. Brands
   const brandIds = new Map(ctx.brands.map((b) => [lc(b.name), b.id]))
-  for (const b of plan.brandsToCreate) {
-    if (brandIds.has(lc(b.name))) continue
-    const id = await api.brands.save(org, { name: b.name, sortOrder: 0, isActive: true, categoryIds: b.categoryIds })
-    brandIds.set(lc(b.name), id)
-    summary.brandsCreated.push(b.name)
-  }
 
-  // 2. Attribute values
+  // 1. Attribute values
   for (const a of plan.attributesToCreate) {
     await api.catalog.saveAttribute(org, { attribute: a.attribute, value: a.value, sortOrder: 1000, isActive: true })
     summary.attributesCreated.push(`${a.attribute}: ${a.value}`)
@@ -137,7 +128,7 @@ export async function runImport(api: ImportApi, plan: ImportPlan, ctx: ImportRun
     if (id && CATEGORY_SCOPED_KINDS.includes(a.attribute) && a.categoryIds.length) await api.attributeScopes.set(org, id, a.categoryIds)
   }
 
-  // 3. Products, one at a time (a failure skips only that product)
+  // 2. Products, one at a time (a failure skips only that product)
   for (const p of plan.products) {
     summary.variantsUnchanged += p.unchangedLines.length
     try {
@@ -175,7 +166,7 @@ async function importProduct(
       brandId: p.brandName ? (brandIds.get(lc(p.brandName)) ?? null) : null,
       unitId: unit.id,
       hsnCodeId: hsn?.id ?? null,
-      taxRateId: hsn?.defaultTaxRateId ?? null,
+      taxRateId: p.taxRateId,
       isActive: true,
       variants: p.variants.map((v) => variantPayload(v, attrIds)),
     })

@@ -54,7 +54,7 @@ export function CategoriesTab() {
   return (
     <MasterCard
       title="Categories"
-      description="Group products (e.g. shirting, suiting, sarees). Deactivate instead of deleting."
+      description="Add or rename product categories (e.g. Dhotis, Bath towels, Cotton fabrics). Deactivate instead of deleting. Sizes and other attribute values are limited per category under Attributes."
       addLabel="Add category"
       onAdd={canEdit ? () => setEditing('new') : undefined}
       readOnlyHint="You can view categories; editing needs the catalogue manage permission."

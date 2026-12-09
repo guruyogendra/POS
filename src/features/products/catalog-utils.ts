@@ -122,3 +122,39 @@ export function unitLabel(unit: { name: string; kind: UomKind }): string {
   const kind = UOM_LABELS[unit.kind]
   return unit.name.trim().toLowerCase() === kind.toLowerCase() ? unit.name : `${unit.name} (${kind})`
 }
+
+// ---------------------------------------------------------------------------
+// GST tax basis of prices (business setting per channel, not per product)
+// ---------------------------------------------------------------------------
+export type TaxBasisSettings = { retailPricesIncludeTax: boolean; wholesalePricesIncludeTax: boolean } | null | undefined
+
+/** "incl. GST" / "+ GST" for a tier, or null while the settings are unknown (loading / failed). */
+export function taxBasisShort(tier: PriceTier, settings: TaxBasisSettings): string | null {
+  if (!settings) return null
+  const incl = tier === 'retail' ? settings.retailPricesIncludeTax : settings.wholesalePricesIncludeTax
+  return incl ? 'incl. GST' : '+ GST'
+}
+
+/** "Retail ₹450 · incl. GST" (the basis part is left out while unknown). */
+export function priceWithBasis(tier: PriceTier, formattedPrice: string, settings: TaxBasisSettings): string {
+  const basis = taxBasisShort(tier, settings)
+  return `${TIER_LABELS[tier]} ${formattedPrice}${basis ? ` · ${basis}` : ''}`
+}
+
+/** "retail incl. GST / wholesale + GST" — the text used in the import template's Tax Basis column. */
+export function taxBasisText(settings: TaxBasisSettings): string | null {
+  if (!settings) return null
+  return `retail ${taxBasisShort('retail', settings)} / wholesale ${taxBasisShort('wholesale', settings)}`
+}
+
+/** One sentence explaining the price basis for both tiers. */
+export function taxBasisSentence(settings: TaxBasisSettings): string {
+  if (!settings) return 'GST basis of prices not loaded yet (it is set per channel in Settings → GST).'
+  const part = (tier: PriceTier) =>
+    taxBasisShort(tier, settings) === 'incl. GST' ? `${TIER_LABELS[tier].toLowerCase()} prices include GST` : `${TIER_LABELS[tier].toLowerCase()} prices are before GST (GST is added on the bill)`
+  const s = `${part('retail')}; ${part('wholesale')}.`
+  return s.charAt(0).toUpperCase() + s.slice(1)
+}
+
+/** HSN codes are 4, 6 or 8 digits. */
+export const HSN_RE = /^(\d{4}|\d{6}|\d{8})$/

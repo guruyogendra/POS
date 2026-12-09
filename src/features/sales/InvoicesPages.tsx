@@ -36,19 +36,21 @@ export function InvoicesPage() {
   const navigate = useNavigate()
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState<'all' | 'open' | 'paid' | 'cancelled' | 'credit'>('all')
+  const [channel, setChannel] = useState<'all' | 'retail' | 'wholesale'>('all')
   const invoices = useQuery({ queryKey: ['invoices', 'list'], queryFn: () => api.sales.listInvoices({ limit: 500 }) })
 
   const rows = useMemo(() => {
     const term = search.trim().toLowerCase()
     return (invoices.data ?? []).filter((i) => {
       if (term && !i.invoiceNumber.toLowerCase().includes(term) && !i.customerName.toLowerCase().includes(term)) return false
+      if (channel !== 'all' && i.channel !== channel) return false
       if (status === 'open') return i.status === 'issued' && i.outstanding > 0
       if (status === 'paid') return i.status === 'issued' && i.outstanding <= 0
       if (status === 'cancelled') return i.status === 'cancelled'
       if (status === 'credit') return i.isCreditSale
       return true
     })
-  }, [invoices.data, search, status])
+  }, [invoices.data, search, status, channel])
 
   return (
     <RequirePermission anyOf={['sales.view', 'credit.view']}>
@@ -63,6 +65,11 @@ export function InvoicesPage() {
               <option value="paid">Paid</option>
               <option value="credit">Credit sales</option>
               <option value="cancelled">Cancelled</option>
+            </NativeSelect>
+            <NativeSelect aria-label="Sale type filter" className="max-w-40" value={channel} onChange={(e) => setChannel(e.target.value as typeof channel)}>
+              <option value="all">Retail + wholesale</option>
+              <option value="retail">Retail only</option>
+              <option value="wholesale">Wholesale only</option>
             </NativeSelect>
           </div>
           <QueryState isLoading={invoices.isLoading} error={invoices.error} onRetry={() => void invoices.refetch()}>
@@ -90,7 +97,12 @@ export function InvoicesPage() {
                       </TableCell>
                       <TableCell>{formatDate(i.invoiceDate)}</TableCell>
                       <TableCell>{i.customerName}</TableCell>
-                      <TableCell className="capitalize">{i.channel}{i.isCreditSale ? ' · credit' : ''}</TableCell>
+                      <TableCell>
+                        <Badge variant="outline" className={i.channel === 'retail' ? 'border-emerald-500 text-emerald-700' : 'border-indigo-500 text-indigo-700'}>
+                          {i.channel === 'retail' ? 'Retail' : 'Wholesale'}
+                        </Badge>
+                        {i.isCreditSale && <span className="ml-1 text-xs text-muted-foreground">credit</span>}
+                      </TableCell>
                       <TableCell className="text-right tabular-nums">{formatCurrency(i.grandTotal)}</TableCell>
                       <TableCell className="text-right tabular-nums">{formatCurrency(i.outstanding)}</TableCell>
                       <TableCell>{formatDate(i.dueDate)}</TableCell>

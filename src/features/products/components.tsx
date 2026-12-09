@@ -59,3 +59,31 @@ export function OptionSelect({
     </Select>
   )
 }
+
+/** Small muted "incl. GST" / "+ GST" note next to a price (nothing while the setting is unknown). */
+export function TaxBasisNote({ basis, className = '' }: { basis: string | null; className?: string }) {
+  if (!basis) return null
+  return <span className={`text-xs font-normal text-muted-foreground ${className}`}>{basis}</span>
+}
+
+/** Product GST status: rate + HSN, or warnings when missing. */
+export function GstStatus({ ratePercent, hsnCode, compact = false }: { ratePercent: number | null; hsnCode: string | null; compact?: boolean }) {
+  return (
+    <div className={`flex flex-wrap items-center gap-1 ${compact ? 'text-xs' : 'text-sm'}`}>
+      {ratePercent === null ? (
+        <Badge variant="destructive" title="This product cannot be billed until a GST rate is set">
+          GST rate not set
+        </Badge>
+      ) : (
+        <span className="tabular-nums">GST {Number.isInteger(ratePercent) ? ratePercent : ratePercent.toFixed(2)}%</span>
+      )}
+      {hsnCode ? (
+        <span className="text-muted-foreground">HSN {hsnCode}</span>
+      ) : (
+        <Badge variant="outline" className="border-amber-500/60 text-amber-800 dark:text-amber-300" title="B2B (GSTIN) invoices need an HSN code">
+          HSN not set
+        </Badge>
+      )}
+    </div>
+  )
+}

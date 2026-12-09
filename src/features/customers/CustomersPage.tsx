@@ -18,6 +18,7 @@ import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { formatCurrency } from '@/lib/format'
 
 import { CustomerFormDialog } from './CustomerFormDialog'
+import { GstStatusBadge } from './GstStatusBadge'
 import { CUSTOMER_TYPE_LABELS } from './labels'
 import { keys } from './queries'
 import { NativeSelect } from './shared'
@@ -100,7 +101,7 @@ export function CustomersPage() {
                     <TableHead>Name</TableHead>
                     <TableHead>Type</TableHead>
                     <TableHead>Phone</TableHead>
-                    <TableHead>GSTIN</TableHead>
+                    <TableHead>GST</TableHead>
                     <TableHead>Credit</TableHead>
                     {showBalances && <TableHead className="text-right">Balance</TableHead>}
                   </TableRow>
@@ -125,7 +126,10 @@ export function CustomersPage() {
                           <Badge variant={c.customerType === 'wholesale' ? 'default' : 'secondary'}>{CUSTOMER_TYPE_LABELS[c.customerType]}</Badge>
                         </TableCell>
                         <TableCell className="tabular-nums">{c.phone ?? '—'}</TableCell>
-                        <TableCell className="font-mono text-xs">{c.gstin ?? '—'}</TableCell>
+                        <TableCell>
+                          <GstStatusBadge customer={c} />
+                          {c.gstin && <div className="mt-1 font-mono text-xs">{c.gstin}</div>}
+                        </TableCell>
                         <TableCell>
                           {c.creditAllowed ? (
                             <span>

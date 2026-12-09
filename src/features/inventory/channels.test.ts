@@ -6,6 +6,8 @@ import {
   encodeChannel,
   filterByChannel,
   locationLabel,
+  lockChannel,
+  sumStock,
   parseChannel,
   transferMatchesChannel,
 } from './channels'
@@ -47,5 +49,35 @@ describe('channel filter', () => {
   })
   it('labels locations with their type', () => {
     expect(locationLabel({ code: 'MAIN', name: 'Shop', locationType: 'retail' })).toBe('MAIN — Shop (Retail shop)')
+  })
+})
+
+describe('lockChannel', () => {
+  const locations = [
+    { id: 'S', locationType: 'retail' as const },
+    { id: 'G', locationType: 'warehouse' as const },
+  ]
+  it('defaults to every location of the type', () => {
+    expect(lockChannel({ kind: 'all' }, 'retail', locations)).toEqual({ kind: 'type', type: 'retail' })
+    expect(lockChannel({ kind: 'type', type: 'warehouse' }, 'retail', locations)).toEqual({ kind: 'type', type: 'retail' })
+  })
+  it('keeps a single location of the same type only', () => {
+    expect(lockChannel({ kind: 'location', id: 'S' }, 'retail', locations)).toEqual({ kind: 'location', id: 'S' })
+    expect(lockChannel({ kind: 'location', id: 'G' }, 'retail', locations)).toEqual({ kind: 'type', type: 'retail' })
+    expect(lockChannel({ kind: 'location', id: 'unknown' }, 'warehouse', locations)).toEqual({ kind: 'type', type: 'warehouse' })
+  })
+})
+
+describe('sumStock', () => {
+  it('keeps meters and pieces apart and sums exactly', () => {
+    expect(
+      sumStock([
+        { uom: 'meter', quantity: 0.1, rollCount: 1 },
+        { uom: 'meter', quantity: 0.2, rollCount: 2 },
+        { uom: 'piece', quantity: 5 },
+        { uom: 'piece', quantity: 3, rollCount: null },
+      ]),
+    ).toEqual({ meters: 0.3, pieces: 8, rolls: 3 })
+    expect(sumStock([])).toEqual({ meters: 0, pieces: 0, rolls: 0 })
   })
 })

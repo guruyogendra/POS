@@ -21,9 +21,9 @@ import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { formatCurrency, formatStock } from '@/lib/format'
 
 import { catalogToCsv, downloadText } from './catalog-export'
-import { categoryLabel, otherAttributeSummary, scopedAttributeValues, UOM_LABELS } from './catalog-utils'
-import { StatusBadge } from './components'
-import { catalogKeys, useAttributes, useAttributeScopes, useBrands, useCategories, useLowStock, useMyLocations } from './queries'
+import { categoryLabel, otherAttributeSummary, scopedAttributeValues, taxBasisSentence, taxBasisShort, UOM_LABELS } from './catalog-utils'
+import { GstStatus, StatusBadge, TaxBasisNote } from './components'
+import { catalogKeys, useAttributes, useAttributeScopes, useBrands, useBusinessSettings, useCategories, useLowStock, useMyLocations } from './queries'
 
 const LIMIT = 500
 
@@ -47,6 +47,9 @@ export function ProductListPage() {
   const scopes = useAttributeScopes()
   const locations = useMyLocations()
   const lowStock = useLowStock(canSeeStockAlerts)
+  const settings = useBusinessSettings()
+  const retailBasis = taxBasisShort('retail', settings.data)
+  const wholesaleBasis = taxBasisShort('wholesale', settings.data)
   const filters: CatalogFilters = {
     search: debouncedSearch || undefined,
     categoryId: categoryId || undefined,
@@ -56,7 +59,10 @@ export function ProductListPage() {
     includeInactive,
     limit: LIMIT,
   }
-  const items = useQuery({ queryKey: catalogKeys.items(filters), queryFn: () => api.catalog.listItems(filters) })
+  const items = useQuery({
+    queryKey: catalogKeys.items(filters),
+    queryFn: () => api.catalog.listItems(filters),
+  })
   // Low-stock alerts are optional: without access (or on error) nothing special is shown.
   const lowIds = new Set((lowStock.data ?? []).map((r) => r.variantId))
   const allRows = items.data ?? []
@@ -72,9 +78,7 @@ export function ProductListPage() {
 
   const allCategories = categories.data ?? []
   const allBrands = brands.data ?? []
-  const sizeValues = [
-    ...new Set(scopedAttributeValues(attributes.data ?? [], categoryId ? (scopes.data ?? []) : [], 'size', categoryId).map((a) => a.value)),
-  ]
+  const sizeValues = [...new Set(scopedAttributeValues(attributes.data ?? [], categoryId ? (scopes.data ?? []) : [], 'size', categoryId).map((a) => a.value))]
 
   const exportCsv = () => {
     if (rows.length === 0) return
@@ -194,9 +198,7 @@ export function ProductListPage() {
             {canSeeStockAlerts && (
               <div className="flex h-8 items-center gap-2">
                 <Switch id="low-stock-only" checked={lowStockOnly} onCheckedChange={setLowStockOnly} disabled={lowStock.isError} />
-                <Label htmlFor="low-stock-only">
-                  Low stock only{lowStock.data ? ` (${lowIds.size})` : ''}
-                </Label>
+                <Label htmlFor="low-stock-only">Low stock only{lowStock.data ? ` (${lowIds.size})` : ''}</Label>
               </div>
             )}
           </div>
@@ -234,8 +236,13 @@ export function ProductListPage() {
                   <TableHead>Design</TableHead>
                   <TableHead>Fabric</TableHead>
                   <TableHead>Other</TableHead>
-                  <TableHead className="text-right">Retail</TableHead>
-                  <TableHead className="text-right">Wholesale</TableHead>
+                  <TableHead className="text-right">
+                    Retail <TaxBasisNote basis={retailBasis} />
+                  </TableHead>
+                  <TableHead className="text-right">
+                    Wholesale <TaxBasisNote basis={wholesaleBasis} />
+                  </TableHead>
+                  <TableHead>GST / HSN</TableHead>
                   {showRetail && <TableHead className="text-right">Retail stock</TableHead>}
                   {showWarehouse && <TableHead className="text-right">Warehouse stock</TableHead>}
                   {showCombined && <TableHead className="text-right">Stock</TableHead>}
@@ -278,6 +285,9 @@ export function ProductListPage() {
                       <TableCell className="max-w-48 text-xs whitespace-normal">{otherAttributeSummary(item)}</TableCell>
                       <TableCell className="text-right tabular-nums">{formatCurrency(item.retailPrice)}</TableCell>
                       <TableCell className="text-right tabular-nums">{formatCurrency(item.wholesalePrice)}</TableCell>
+                      <TableCell className="min-w-28">
+                        {firstOfProduct ? <GstStatus ratePercent={item.gstRatePercent} hsnCode={item.hsnCode} compact /> : null}
+                      </TableCell>
                       {showRetail && <TableCell className="text-right tabular-nums">{formatStock(item.retailQuantity, item.uom)}</TableCell>}
                       {showWarehouse && <TableCell className="text-right tabular-nums">{formatStock(item.warehouseQuantity, item.uom)}</TableCell>}
                       {showCombined && <TableCell className="text-right tabular-nums">{formatStock(item.stockQuantity, item.uom)}</TableCell>}
@@ -285,7 +295,6 @@ export function ProductListPage() {
                         <div className="flex flex-wrap gap-1">
                           <StatusBadge active={item.isActive} />
                           {lowIds.has(item.variantId) && <Badge variant="destructive">Low stock</Badge>}
-                          {item.gstRatePercent === null && <Badge variant="outline">No GST rate</Badge>}
                         </div>
                       </TableCell>
                     </TableRow>
@@ -297,7 +306,7 @@ export function ProductListPage() {
         )}
         {rows.length > 0 && (
           <p className="mt-2 text-xs text-muted-foreground">
-            {productCount} product(s), {rows.length} variant(s)
+            {productCount} product(s), {rows.length} variant(s). {taxBasisSentence(settings.data)}
             {allRows.length >= LIMIT ? ` — showing the first ${LIMIT}; refine the search to see more.` : ''}
             {showRetail && !showWarehouse && ' Stock shown for your retail location(s) only.'}
           </p>

@@ -12,7 +12,7 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { useApi } from '@/data/api-context'
 import { errorMessage } from '@/data/errors'
-import type { StockLevel } from '@/data/models'
+import type { LocationType, StockLevel } from '@/data/models'
 import { formatStock } from '@/lib/format'
 
 import { piecesError, useActiveMyLocations, useInvalidateStock } from './queries'
@@ -33,18 +33,27 @@ const receiveSchema = z
   })
 type ReceiveValues = z.infer<typeof receiveSchema>
 
-export function ReceivePiecesDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+export function ReceivePiecesDialog({
+  open,
+  onOpenChange,
+  locationType,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  /** Only offer locations of this type (retail / warehouse inventory pages). */
+  locationType?: LocationType
+}) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">{open && <ReceivePiecesForm onClose={() => onOpenChange(false)} />}</DialogContent>
+      <DialogContent className="sm:max-w-lg">{open && <ReceivePiecesForm locationType={locationType} onClose={() => onOpenChange(false)} />}</DialogContent>
     </Dialog>
   )
 }
 
-function ReceivePiecesForm({ onClose }: { onClose: () => void }) {
+function ReceivePiecesForm({ locationType, onClose }: { locationType?: LocationType; onClose: () => void }) {
   const api = useApi()
   const invalidate = useInvalidateStock()
-  const warehouses = useActiveMyLocations()
+  const warehouses = useActiveMyLocations(locationType)
   const form = useForm<ReceiveValues>({
     resolver: zodResolver(receiveSchema),
     defaultValues: { variantId: '', warehouseId: '', quantity: '', reference: '' },

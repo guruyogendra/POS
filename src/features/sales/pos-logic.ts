@@ -6,11 +6,19 @@
  */
 import type { BulkDiscountRuleModel, CatalogItem, LocationType, SaleDraft, SaleChannel } from '@/data/models'
 import { DomainError } from '@/domain/errors'
-import { determineSupplyType, type SupplyType } from '@/domain/gst'
+import type { SupplyType } from '@/domain/gst'
+import { determineTaxTreatment, type TaxTreatment } from '@/domain/gst-treatment'
 import { computeInvoice, type InvoiceLineInput, type InvoiceResult } from '@/domain/invoice'
 import { percentToBp, rupeesToPaise, paiseToRupees, type BasisPoints } from '@/domain/money'
 import { bulkDiscountFor, effectiveDiscountBp, isWithinDiscountLimit, resolveUnitPrice, type BulkDiscountRule } from '@/domain/pricing'
 import { fromMilli, MILLI, parseQuantity } from '@/domain/quantity'
+
+/** Short human label for a variant: size, dimension, colour, design… (falls back to the SKU). */
+export function variantLabel(item: Pick<CatalogItem, 'sku' | 'size' | 'dimension' | 'colour' | 'design' | 'fabric' | 'length' | 'width' | 'gsm' | 'fabricCount'>): string {
+  const parts = [item.size, item.dimension, item.colour, item.design, item.fabric, item.length, item.width, item.gsm ? `${item.gsm} GSM` : null, item.fabricCount]
+  const label = parts.filter((p): p is string => Boolean(p && p.trim())).join(' · ')
+  return label || item.sku
+}
 
 export function priceFor(item: CatalogItem, channel: SaleChannel): number | null {
   return channel === 'retail' ? item.retailPrice : item.wholesalePrice
@@ -54,7 +62,12 @@ export interface CartLine {
 export interface PosContext {
   channel: SaleChannel
   sellerStateCode: string | null
+  sellerGstin: string | null
+  /** Explicit place of supply chosen on the bill; null = automatic (shop state for retail, customer state for wholesale). */
   placeOfSupplyStateCode: string | null
+  /** The selected customer's GST details (null = walk-in / none). */
+  customer: { gstin: string | null; stateCode: string | null } | null
+  /** Channel tax basis from business settings (retail: inclusive by default; wholesale: exclusive). */
   pricesIncludeTax: boolean
   roundOffToRupee: boolean
   billDiscount: string
@@ -81,6 +94,7 @@ export interface LineEvaluation {
 export interface CartEvaluation {
   lines: LineEvaluation[]
   supplyType: SupplyType | null
+  treatment: TaxTreatment
   invoice: InvoiceResult | null
   errors: string[]
   canSubmit: boolean
@@ -114,20 +128,20 @@ export function applicableBulkRule(rules: BulkDiscountRuleModel[], item: Catalog
 }
 
 export function evaluateCart(lines: CartLine[], ctx: PosContext): CartEvaluation {
-  const errors: string[] = []
-  let supplyType: SupplyType | null = null
-  if (!ctx.sellerStateCode) errors.push('Set the business GST state code in Settings before billing.')
-  else {
-    try {
-      supplyType = determineSupplyType(ctx.sellerStateCode, ctx.placeOfSupplyStateCode || ctx.sellerStateCode)
-    } catch (e) {
-      errors.push(msg(e))
-    }
-  }
+  const treatment = determineTaxTreatment({
+    channel: ctx.channel,
+    seller: { gstin: ctx.sellerGstin, stateCode: ctx.sellerStateCode },
+    pricesIncludeTax: ctx.pricesIncludeTax,
+    customer: ctx.customer ? { selected: true, ...ctx.customer } : null,
+    placeOfSupplyStateCode: ctx.placeOfSupplyStateCode,
+    lines: lines.map((l) => ({ label: l.item.sku, gstRatePercent: l.item.gstRatePercent, hsnCode: l.item.hsnCode })),
+  })
+  const errors: string[] = [...treatment.blockers]
+  const supplyType = treatment.supplyType
 
   const invoiceLines: InvoiceLineInput[] = []
-  const evals: LineEvaluation[] = lines.map((line) => {
-    const ev: LineEvaluation = { key: line.key, quantityMilli: null, listPrice: null, unitPrice: null, bulkRule: null, effectiveDiscountPercent: line.discountPercent, errors: [], warnings: [] }
+  const evals: LineEvaluation[] = lines.map((line, index) => {
+    const ev: LineEvaluation = { key: line.key, quantityMilli: null, listPrice: null, unitPrice: null, bulkRule: null, effectiveDiscountPercent: line.discountPercent, errors: [...(treatment.lineBlockers[index] ?? [])], warnings: [] }
     const { item } = line
     try {
       const qty = parseQuantity(line.quantity || '0', item.uom)
@@ -137,7 +151,6 @@ export function evaluateCart(lines: CartLine[], ctx: PosContext): CartEvaluation
       if (line.available !== null && fromMilli(qty) > line.available) {
         ev.errors.push(`Only ${line.available} ${item.uom === 'meter' ? 'm' : 'pcs'} available at the selected source`)
       }
-      if (item.gstRatePercent === null) ev.errors.push('No GST rate set for this product (Products → Edit)')
 
       const negotiated = parseMoney(line.negotiatedPrice, 'Negotiated price')
       if (negotiated !== null && !ctx.canNegotiate) ev.errors.push('You are not allowed to negotiate prices')
@@ -215,7 +228,13 @@ export function evaluateCart(lines: CartLine[], ctx: PosContext): CartEvaluation
   }
 
   const anyErrors = errors.length > 0 || evals.some((e) => e.errors.length > 0)
-  return { lines: evals, supplyType, invoice, errors, canSubmit: !anyErrors && invoice !== null }
+  return { lines: evals, supplyType, treatment, invoice, errors, canSubmit: !anyErrors && invoice !== null }
+}
+
+/** A fresh idempotency key for one bill ([A-Za-z0-9_-], 8–100 chars, as the database requires). */
+export function newBillKey(): string {
+  const id = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return `pos-${id}`.replace(/[^A-Za-z0-9_-]/g, '')
 }
 
 export function toSaleDraft(
@@ -225,10 +244,12 @@ export function toSaleDraft(
   isCreditSale: boolean,
   notes: string,
   evaluation?: CartEvaluation,
+  clientRequestId: string | null = null,
 ): SaleDraft {
   const pct = (l: CartLine) => evaluation?.lines.find((e) => e.key === l.key)?.effectiveDiscountPercent ?? l.discountPercent
   return {
     channel: ctx.channel,
+    clientRequestId,
     customerId: customer.customerId,
     customerName: customer.customerName,
     placeOfSupplyStateCode: ctx.placeOfSupplyStateCode,

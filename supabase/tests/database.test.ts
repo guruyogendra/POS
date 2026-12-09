@@ -85,7 +85,7 @@ describe('bootstrap and staff', () => {
     expect(settings).toEqual({ default_credit_days: 90, overdue_interest_rate: '18.00', gstin: null })
     const cats = await asUser(U.owner, (tx) => rows<{ name: string }>(tx, 'select name from public.product_categories order by sort_order'))
     expect(cats.map((c) => c.name)).toEqual([
-      'Bedsheets', 'Lungi', 'Dhotis', 'Towels', 'Bath towels', 'Hand towels', 'Trousers', 'Vests', 'Briefs',
+      'Bedsheets', 'Lungi', 'Dhotis', 'Towels', 'Bath towels', 'Hand towels', 'Face towels', 'Trousers', 'Vests', 'Briefs',
       'Cotton fabrics', 'Linen fabrics', 'Silk products', 'Handloom products', 'Other textile products',
     ])
     const taxRates = await asUser(U.owner, (tx) => rows(tx, 'select * from public.tax_rates'))
@@ -288,7 +288,7 @@ describe('sales, payments and credit', () => {
         { key: '2', description: '', hsnCode: '1234', uom: 'piece', quantityMilli: toMilli(3), unitPricePaise: rupeesToPaise(1200), listPricePaise: rupeesToPaise(1200), priceSource: 'retail', gstRateBp: percentToBp(5) },
       ],
       supplyType: 'intra_state',
-      pricesIncludeTax: false,
+      pricesIncludeTax: true, // retail prices are GST-inclusive by default (migration 0015)
       billDiscountPaise: rupeesToPaise(100),
       roundOffToRupee: true,
     })
@@ -619,7 +619,7 @@ describe('retail / warehouse locations and transfers', () => {
     return Number(r.located) + Number(r.in_transit)
   }
   const sale = (channel: string, warehouseId: string | undefined, quantity = 1) =>
-    JSON.stringify({ channel, lines: [{ variant_id: ids.pieceItem, warehouse_id: warehouseId, quantity }] })
+    JSON.stringify({ channel, customer_id: channel === 'wholesale' ? ids.customer : undefined, lines: [{ variant_id: ids.pieceItem, warehouse_id: warehouseId, quantity }] })
 
   it('seeds the requested brands and editable brand/category links', async () => {
     const brands = await asUser(U.cashier, (tx) => rows<{ name: string }>(tx, 'select name from public.brands order by sort_order'))
@@ -825,5 +825,199 @@ describe('retail / warehouse locations and transfers', () => {
       asUser(other, (tx) => tx.query('select public.request_stock_transfer($1, $2, $3::jsonb)', [ids.wh2, ids.wh1, JSON.stringify([{ variant_id: ids.pieceItem, quantity: 1 }])])),
       /inventory.transfer|not found/,
     )
+  })
+})
+
+describe('retail / wholesale GST billing (migration 0015)', () => {
+  // All rates, HSN codes, GSTINs and prices here are SYNTHETIC TEST DATA.
+  const MGR = '00000000-0000-4000-8000-000000000006'
+  const gstin = (body: string) => body + gstinCheckChar(body)
+  const G = { buyer29: gstin('29PQRST6789K1Z'), buyer33: gstin('33LMNOP4321Q1Z'), seller: gstin('29ABCDE1234F1Z') }
+  const t: Record<string, string> = {}
+  const bill = (user: string, payload: Record<string, unknown>) =>
+    asUser(user, (tx) => one<{ id: string }>(tx, 'select public.create_sales_invoice($1::jsonb) as id', [JSON.stringify(payload)]))
+  const lines = (invoiceId: string) =>
+    asUser(U.owner, (tx) => rows<Record<string, string>>(tx,
+      `select unit_price, gst_rate, taxable_value, cgst_amount, sgst_amount, igst_amount, line_total
+         from public.sales_invoice_lines where invoice_id = $1 order by line_no`, [invoiceId]))
+  const header = (invoiceId: string) =>
+    asUser(U.owner, (tx) => one<Record<string, unknown>>(tx,
+      `select channel, prices_include_tax, supply_type, place_of_supply_state_code, invoice_kind, tax_review_reasons,
+              seller_gstin, taxable_amount, cgst_amount, sgst_amount, igst_amount, round_off, grand_total
+         from public.sales_invoices where id = $1`, [invoiceId]))
+  const line = (variant: string, warehouse: string, quantity = 1) => ({ variant_id: variant, warehouse_id: warehouse, quantity })
+
+  beforeAll(async () => {
+    await asUser(U.owner, async (tx) => {
+      const piece = (await one<{ id: string }>(tx, `select id from public.units where code = 'piece'`)).id
+      const cat = (await one<{ id: string }>(tx, `select id from public.product_categories where name = 'Dhotis'`)).id
+      const hsn = (await one<{ id: string }>(tx, `insert into public.hsn_codes (organization_id, code) values ($1, '9999') returning id`, [ids.org])).id
+      for (const [key, rate, retail, wholesale, withHsn] of [
+        ['p5', 5, 450, 400, true], ['p12', 12, 400, 350, true], ['p18', 18, 400, 350, true], ['noHsn', 5, 100, 90, false],
+      ] as const) {
+        t[`rate${key}`] = (await one<{ id: string }>(tx, `insert into public.tax_rates (organization_id, name, rate) values ($1, $2, $3) returning id`, [ids.org, `TEST GST ${key}`, rate])).id
+        const p = await one<{ id: string }>(tx,
+          `insert into public.products (organization_id, category_id, code, name, unit_id, hsn_code_id, tax_rate_id)
+           values ($1, $2, $3, $4, $5, $6, $7) returning id`,
+          [ids.org, cat, `TG-${key}`, `Test GST item ${key}`, piece, withHsn ? hsn : null, t[`rate${key}`]])
+        t[`product${key}`] = p.id
+        t[key] = (await one<{ id: string }>(tx, `insert into public.product_variants (organization_id, product_id, sku) values ($1, $2, $3) returning id`, [ids.org, p.id, `TG-${key}-1`])).id
+        await tx.query(`select public.set_variant_price($1, 'retail', $2)`, [t[key], retail])
+        await tx.query(`select public.set_variant_price($1, 'wholesale', $2)`, [t[key], wholesale])
+        await tx.query('select public.receive_pieces($1, $2, 50)', [t[key], ids.wh1])
+        await tx.query('select public.receive_pieces($1, $2, 50)', [t[key], ids.wh2])
+      }
+      const cust = (name: string, g: string | null, state: string | null) =>
+        one<{ id: string }>(tx, `insert into public.customers (organization_id, name, business_name, customer_type, gstin, state_code)
+                                 values ($1, $2, $2, 'wholesale', $3, $4) returning id`, [ids.org, name, g, state])
+      t.b2b29 = (await cust('Test Trader Local', G.buyer29, null)).id
+      t.b2b33 = (await cust('Test Trader Other State', G.buyer33, null)).id
+      t.unregNoState = (await cust('Test Unregistered Buyer', null, null)).id
+    })
+  })
+
+  it('bills retail at the GST-inclusive shelf price: the customer pays exactly the price', async () => {
+    const inv = await bill(U.cashier, { channel: 'retail', lines: [line(t.p5!, ids.wh1!), line(t.p12!, ids.wh1!), line(t.p18!, ids.wh1!)] })
+    expect(await lines(inv.id)).toEqual([
+      { unit_price: '450.00', gst_rate: '5.00', taxable_value: '428.57', cgst_amount: '10.72', sgst_amount: '10.71', igst_amount: '0.00', line_total: '450.00' },
+      { unit_price: '400.00', gst_rate: '12.00', taxable_value: '357.14', cgst_amount: '21.43', sgst_amount: '21.43', igst_amount: '0.00', line_total: '400.00' },
+      { unit_price: '400.00', gst_rate: '18.00', taxable_value: '338.98', cgst_amount: '30.51', sgst_amount: '30.51', igst_amount: '0.00', line_total: '400.00' },
+    ])
+    expect(await header(inv.id)).toMatchObject({
+      channel: 'retail', prices_include_tax: true, supply_type: 'intra_state', place_of_supply_state_code: '29',
+      invoice_kind: 'b2c', tax_review_reasons: [], seller_gstin: G.seller,
+      taxable_amount: '1124.69', cgst_amount: '62.66', sgst_amount: '62.65', round_off: '0.00', grand_total: '1250.00',
+    })
+    const ts = computeInvoice({
+      lines: [[450, 5], [400, 12], [400, 18]].map(([price, rate], i) => ({
+        key: String(i), description: '', hsnCode: '9999', uom: 'piece' as const, quantityMilli: toMilli(1),
+        unitPricePaise: rupeesToPaise(price!), listPricePaise: rupeesToPaise(price!), priceSource: 'retail' as const, gstRateBp: percentToBp(rate!),
+      })),
+      supplyType: 'intra_state', pricesIncludeTax: true, roundOffToRupee: true,
+    })
+    expect(ts.totals.taxablePaise).toBe(112469)
+    expect(ts.totals.grandTotalPaise).toBe(125000)
+  })
+
+  it('bills wholesale at the wholesale price with GST added on top (B2B, intra-state CGST + SGST)', async () => {
+    const inv = await bill(MGR, { channel: 'wholesale', customer_id: t.b2b29, lines: [line(t.p5!, ids.wh2!), line(t.p12!, ids.wh2!), line(t.p18!, ids.wh2!)] })
+    expect(await lines(inv.id)).toEqual([
+      { unit_price: '400.00', gst_rate: '5.00', taxable_value: '400.00', cgst_amount: '10.00', sgst_amount: '10.00', igst_amount: '0.00', line_total: '420.00' },
+      { unit_price: '350.00', gst_rate: '12.00', taxable_value: '350.00', cgst_amount: '21.00', sgst_amount: '21.00', igst_amount: '0.00', line_total: '392.00' },
+      { unit_price: '350.00', gst_rate: '18.00', taxable_value: '350.00', cgst_amount: '31.50', sgst_amount: '31.50', igst_amount: '0.00', line_total: '413.00' },
+    ])
+    expect(await header(inv.id)).toMatchObject({
+      channel: 'wholesale', prices_include_tax: false, supply_type: 'intra_state', invoice_kind: 'b2b',
+      taxable_amount: '1100.00', grand_total: '1225.00', round_off: '0.00',
+    })
+  })
+
+  it('charges IGST when the place of supply (buyer state from the GSTIN) is another state', async () => {
+    const inv = await bill(MGR, { channel: 'wholesale', customer_id: t.b2b33, lines: [line(t.p18!, ids.wh2!, 2)] })
+    expect(await header(inv.id)).toMatchObject({ supply_type: 'inter_state', place_of_supply_state_code: '33', invoice_kind: 'b2b' })
+    expect(await lines(inv.id)).toEqual([
+      { unit_price: '350.00', gst_rate: '18.00', taxable_value: '700.00', cgst_amount: '0.00', sgst_amount: '0.00', igst_amount: '126.00', line_total: '826.00' },
+    ])
+    const state = await asUser(U.owner, (tx) => one<{ state_code: string }>(tx, 'select state_code from public.customers where id = $1', [t.b2b33]))
+    expect(state.state_code).toBe('33') // filled from the GSTIN
+  })
+
+  it('stops wholesale billing when the customer or place of supply is missing', async () => {
+    await expectError(bill(MGR, { channel: 'wholesale', lines: [line(t.p5!, ids.wh2!)] }), /Select the wholesale customer/)
+    await expectError(bill(MGR, { channel: 'wholesale', customer_id: t.unregNoState, lines: [line(t.p5!, ids.wh2!)] }), /Place of supply is missing/)
+    const inv = await bill(MGR, { channel: 'wholesale', customer_id: t.unregNoState, place_of_supply_state_code: '29', lines: [line(t.p5!, ids.wh2!)] })
+    expect(await header(inv.id)).toMatchObject({ invoice_kind: 'b2c', supply_type: 'intra_state', grand_total: '420.00' })
+  })
+
+  it('requires valid GSTINs, the business GSTIN and HSN codes for B2B invoices', async () => {
+    await expectError(
+      asUser(U.owner, (tx) => tx.query(`insert into public.customers (organization_id, name, gstin) values ($1, 'Bad', $2)`,
+        [ids.org, G.buyer29.slice(0, 14) + (G.buyer29[14] === 'A' ? 'B' : 'A')])),
+      /customers_gstin_checksum/,
+    )
+    await expectError(
+      asUser(U.owner, (tx) => tx.query(`insert into public.customers (organization_id, name, gstin, state_code) values ($1, 'Mismatch', $2, '33')`, [ids.org, G.buyer29])),
+      /customers_gstin_state/,
+    )
+    await expectError(
+      asUser(U.owner, (tx) => tx.query(`insert into public.customers (organization_id, name, gstin, pan) values ($1, 'Pan', $2, 'ZZZZZ9999Z')`, [ids.org, G.buyer29])),
+      /customers_gstin_pan/,
+    )
+    await expectError(bill(MGR, { channel: 'wholesale', customer_id: t.b2b29, lines: [line(t.noHsn!, ids.wh2!)] }), /HSN code/)
+    // B2C wholesale may omit HSN.
+    await bill(MGR, { channel: 'wholesale', customer_id: t.unregNoState, place_of_supply_state_code: '29', lines: [line(t.noHsn!, ids.wh2!)] })
+
+    await asUser(U.owner, (tx) => tx.query('update public.business_settings set gstin = null'))
+    try {
+      await expectError(bill(MGR, { channel: 'wholesale', customer_id: t.b2b29, lines: [line(t.p5!, ids.wh2!)] }), /Business GSTIN is not set/)
+      const retail = await bill(U.cashier, { channel: 'retail', lines: [line(t.p5!, ids.wh1!)] })
+      expect(await header(retail.id)).toMatchObject({ seller_gstin: null, tax_review_reasons: ['seller_gstin_missing'] })
+    } finally {
+      await asUser(U.owner, (tx) => tx.query('update public.business_settings set gstin = $1', [G.seller]))
+    }
+  })
+
+  it('uses the shop as retail place of supply and flags an explicit other state for review', async () => {
+    const inv = await bill(U.cashier, { channel: 'retail', place_of_supply_state_code: '33', lines: [line(t.p18!, ids.wh1!)] })
+    expect(await header(inv.id)).toMatchObject({ supply_type: 'inter_state', tax_review_reasons: ['retail_place_of_supply_differs'], grand_total: '400.00' })
+    expect(await lines(inv.id)).toEqual([
+      { unit_price: '400.00', gst_rate: '18.00', taxable_value: '338.98', cgst_amount: '0.00', sgst_amount: '0.00', igst_amount: '61.02', line_total: '400.00' },
+    ])
+  })
+
+  it('never bills the same request twice (idempotency key)', async () => {
+    const stock = () => asUser(U.owner, (tx) => one<{ q: number }>(tx, 'select quantity as q from public.piece_stock where variant_id = $1 and warehouse_id = $2', [t.p12, ids.wh1]))
+    const before = (await stock()).q
+    const payload = { channel: 'retail', client_request_id: 'pos-test-req-0001', lines: [line(t.p12!, ids.wh1!, 3)] }
+    const a = await bill(U.cashier, payload)
+    const b = await bill(U.cashier, payload)
+    expect(b.id).toBe(a.id)
+    expect((await stock()).q).toBe(before - 3)
+    const count = await asUser(U.owner, (tx) => one<{ n: number }>(tx, `select count(*)::int as n from public.sales_invoices where client_request_id = 'pos-test-req-0001'`))
+    expect(count.n).toBe(1)
+    await expectError(bill(MGR, { ...payload, channel: 'wholesale', customer_id: t.b2b29, lines: [line(t.p12!, ids.wh2!)] }), /already used for a retail invoice/)
+  })
+
+  it('lets the owner configure the tax basis per channel', async () => {
+    await asUser(U.owner, (tx) => tx.query('update public.business_settings set wholesale_prices_include_tax = true'))
+    try {
+      const inv = await bill(MGR, { channel: 'wholesale', customer_id: t.b2b29, lines: [line(t.p5!, ids.wh2!)] })
+      expect(await header(inv.id)).toMatchObject({ prices_include_tax: true, taxable_amount: '380.95', grand_total: '400.00' })
+    } finally {
+      await asUser(U.owner, (tx) => tx.query('update public.business_settings set wholesale_prices_include_tax = false'))
+    }
+    const r = await asUser(U.cashier, (tx) => tx.query('update public.business_settings set retail_prices_include_tax = false'))
+    expect(r.affectedRows).toBe(0)
+  })
+
+  it('keeps an effective-dated, append-only history of GST rate changes', async () => {
+    await expectError(asUser(U.owner, (tx) => tx.query('update public.tax_rates set rate = 7 where id = $1', [t.ratep5])), /set_tax_rate/)
+    await expectError(asUser(U.cashier, (tx) => tx.query(`select public.set_tax_rate($1, 7, current_date, 'test')`, [t.ratep5])), /settings.manage/)
+    await expectError(asUser(U.owner, (tx) => tx.query(`select public.set_tax_rate($1, 7, current_date - 1, 'test change')`, [t.ratep5])), /cannot be backdated/)
+    await expectError(asUser(U.owner, (tx) => tx.query(`select public.set_tax_rate($1, 7, current_date + 30, '')`, [t.ratep5])), /reason/)
+    // Scheduled for the future: today's invoices still use 5%.
+    await asUser(U.owner, (tx) => tx.query(`select public.set_tax_rate($1, 7, (now() at time zone 'Asia/Kolkata')::date + 30, 'Test future change')`, [t.ratep5]))
+    const sched = await asUser(U.cashier, (tx) => one<{ current_rate: string; next_rate: string }>(tx, 'select current_rate, next_rate from public.tax_rate_schedule where tax_rate_id = $1', [t.ratep5]))
+    expect(sched).toEqual({ current_rate: '5.00', next_rate: '7.00' })
+    const before = await bill(U.cashier, { channel: 'retail', lines: [line(t.p5!, ids.wh1!)] })
+    expect((await lines(before.id))[0]!.gst_rate).toBe('5.00')
+    // Effective today: applies immediately and is recorded.
+    await asUser(U.owner, (tx) => tx.query(`select public.set_tax_rate($1, 12, (now() at time zone 'Asia/Kolkata')::date, 'Test immediate change')`, [t.ratenoHsn]))
+    const after = await bill(U.cashier, { channel: 'retail', lines: [line(t.noHsn!, ids.wh1!)] })
+    expect((await lines(after.id))[0]).toMatchObject({ gst_rate: '12.00', line_total: '100.00', taxable_value: '89.29' })
+    const rate = await asUser(U.owner, (tx) => one<{ rate: string }>(tx, 'select rate from public.tax_rates where id = $1', [t.ratenoHsn]))
+    expect(rate.rate).toBe('12.00')
+    const history = await asUser(U.accountant, (tx) => rows<{ rate: string; note: string }>(tx, 'select rate, note from public.tax_rate_version_details where tax_rate_id = $1 order by id', [t.ratenoHsn]))
+    expect(history).toEqual([{ rate: '5.00', note: 'Rate created' }, { rate: '12.00', note: 'Test immediate change' }])
+    await expectError(db.query('update public.tax_rate_versions set rate = 1'), /append-only/)
+    await expectError(asUser(U.owner, (tx) => tx.query(`insert into public.tax_rate_versions (organization_id, tax_rate_id, rate, effective_from) values ($1, $2, 1, current_date)`, [ids.org, t.ratep5])), /permission denied/)
+  })
+
+  it('audits product HSN / GST-rate changes', async () => {
+    await asUser(U.owner, (tx) => tx.query('update public.products set tax_rate_id = $1 where id = $2', [t.ratep12, t.productnoHsn]))
+    const h = await asUser(U.accountant, (tx) => rows<{ old_tax_rate_id: string | null; new_tax_rate_id: string }>(tx,
+      'select old_tax_rate_id, new_tax_rate_id from public.product_tax_history where product_id = $1 order by id', [t.productnoHsn]))
+    expect(h).toEqual([{ old_tax_rate_id: null, new_tax_rate_id: t.ratenoHsn }, { old_tax_rate_id: t.ratenoHsn, new_tax_rate_id: t.ratep12 }])
+    expect(await asUser(U.outsider, (tx) => rows(tx, 'select * from public.product_tax_history'))).toEqual([])
   })
 })

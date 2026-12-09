@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
 
 import { useApi } from '@/data/api-context'
-import type { RollFilters, StockMovement, TransferStatus } from '@/data/models'
+import type { LocationType, RollFilters, StockMovement, TransferStatus } from '@/data/models'
 import { todayInIndia } from '@/domain/dates'
 import { toMilli, type Milli } from '@/domain/quantity'
 
@@ -39,9 +39,10 @@ export function useMyLocations() {
   return useQuery({ queryKey: inventoryKeys.myLocations, queryFn: () => api.locations.mine(), staleTime: 60_000 })
 }
 
-export function useActiveMyLocations() {
+/** Active accessible locations, optionally only one channel type (retail shops or warehouses). */
+export function useActiveMyLocations(locationType?: LocationType) {
   const q = useMyLocations()
-  return { ...q, data: q.data?.filter((w) => w.isActive) }
+  return { ...q, data: q.data?.filter((w) => w.isActive && (!locationType || w.locationType === locationType)) }
 }
 
 /** Remnant threshold in milli-meters (null = remnant classification disabled). Used for previews only. */

@@ -62,3 +62,9 @@ timestamps and status.
 
 The one-step transfer (`transfer_stock`) still exists for corrections, but it now requires `transfers.approve`
 (owner or manager). Warehouse staff use the request workflow.
+
+## Selling from each channel (updated 2026-12-09)
+
+- **Retail POS** (`/pos/retail`) sells only from retail-shop stock at retail prices, which are GST-inclusive by default. See RETAIL_POS_WORKFLOW.md.
+- **Wholesale POS** (`/pos/wholesale`) sells only from warehouse stock at wholesale prices, with GST added by default. A customer and a place of supply are required. See WHOLESALE_POS_WORKFLOW.md.
+- Only the owner (`sales.alternative_source`) can tick "Owner override" to sell from the other channel's stock. The database checks this on every invoice line.

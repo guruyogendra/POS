@@ -1,4 +1,5 @@
 import type { LocationType, Warehouse } from '@/data/models'
+import { fromMilli, toMilli } from '@/domain/quantity'
 
 /**
  * Stock channel / location filter for the inventory views.
@@ -63,4 +64,28 @@ export function availableChannelTypes(locations: readonly Pick<Warehouse, 'locat
 
 export function locationLabel(w: Pick<Warehouse, 'code' | 'name' | 'locationType'>): string {
   return `${w.code} — ${w.name} (${LOCATION_TYPE_LABELS[w.locationType]})`
+}
+
+/**
+ * Locks a filter to one channel type (retail / warehouse inventory pages): a
+ * single location is kept only if it is one of the caller's locations of that
+ * type; anything else becomes "every location of that type". UI narrowing only.
+ */
+export function lockChannel(f: ChannelFilter, type: LocationType, locations: readonly Pick<Warehouse, 'id' | 'locationType'>[]): ChannelFilter {
+  if (f.kind === 'location' && locations.some((l) => l.id === f.id && l.locationType === type)) return f
+  return { kind: 'type', type }
+}
+
+/** Meters and pieces summed separately (never added together), exact via milli units. */
+export function sumStock(rows: readonly { uom: 'meter' | 'piece'; quantity: number; rollCount?: number | null }[]): { meters: number; pieces: number; rolls: number } {
+  let meters = 0
+  let pieces = 0
+  let rolls = 0
+  for (const r of rows) {
+    if (r.uom === 'meter') {
+      meters += toMilli(r.quantity)
+      rolls += r.rollCount ?? 0
+    } else pieces += toMilli(r.quantity)
+  }
+  return { meters: fromMilli(meters), pieces: fromMilli(pieces), rolls }
 }

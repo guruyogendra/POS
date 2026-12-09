@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 
 import type { CatalogItem } from '@/data/models'
 
-import { allowedLocationTypes, applicableBulkRule, channelStock, evaluateCart, toSaleDraft, type CartLine, type PosContext } from './pos-logic'
+import { gstinCheckChar } from '@/domain/gst'
+
+import { allowedLocationTypes, applicableBulkRule, channelStock, evaluateCart, newBillKey, toSaleDraft, type CartLine, type PosContext } from './pos-logic'
 
 // Synthetic catalogue items and a test GST rate input — not real data.
 const fabric: CatalogItem = {
@@ -22,7 +24,7 @@ const line = (item: CatalogItem, o: Partial<CartLine> = {}): CartLine => ({
 })
 
 const ctx: PosContext = {
-  channel: 'retail', sellerStateCode: '29', placeOfSupplyStateCode: null, pricesIncludeTax: false, roundOffToRupee: true,
+  channel: 'retail', sellerStateCode: '29', sellerGstin: null, placeOfSupplyStateCode: null, customer: null, pricesIncludeTax: false, roundOffToRupee: true,
   billDiscount: '', bulkRules: [], roleDiscountLimitPercent: null, canNegotiate: true, canApproveBelowMinimum: false,
 }
 
@@ -38,7 +40,7 @@ describe('POS cart evaluation', () => {
   })
 
   it('uses wholesale prices and IGST for an out-of-state place of supply', () => {
-    const r = evaluateCart([line(fabric, { quantity: '10' })], { ...ctx, channel: 'wholesale', placeOfSupplyStateCode: '33' })
+    const r = evaluateCart([line(fabric, { quantity: '10' })], { ...ctx, channel: 'wholesale', customer: { gstin: null, stateCode: '33' } })
     expect(r.lines[0]?.unitPrice).toBe(210)
     expect(r.supplyType).toBe('inter_state')
     expect(r.invoice?.totals.igstPaise).toBe(10_500)
@@ -112,6 +114,43 @@ describe('POS cart evaluation', () => {
   it('requires a seller state code and at least one line', () => {
     expect(evaluateCart([], ctx).errors).toContain('Add at least one item')
     expect(evaluateCart([line(fabric)], { ...ctx, sellerStateCode: null }).canSubmit).toBe(false)
+  })
+
+  it('retail (GST-inclusive): the customer pays exactly the shelf price', () => {
+    const dhoti = { ...towel, sku: 'T-DHT', retailPrice: 450, wholesalePrice: 400 }
+    const r = evaluateCart([line(dhoti)], { ...ctx, pricesIncludeTax: true })
+    expect(r.invoice?.totals.grandTotalPaise).toBe(45_000)
+    expect(r.invoice?.totals.taxablePaise).toBe(42_857)
+    expect(r.invoice?.totals.cgstPaise).toBe(1_072)
+    expect(r.treatment).toMatchObject({ invoiceKind: 'b2c', pricesIncludeTax: true, placeOfSupplyStateCode: '29' })
+  })
+
+  it('wholesale (GST-exclusive): GST is added to the wholesale price', () => {
+    const dhoti = { ...towel, sku: 'T-DHT', retailPrice: 450, wholesalePrice: 400 }
+    const r = evaluateCart([line(dhoti)], { ...ctx, channel: 'wholesale', pricesIncludeTax: false, customer: { gstin: null, stateCode: '29' } })
+    expect(r.lines[0]?.unitPrice).toBe(400)
+    expect(r.invoice?.totals.taxablePaise).toBe(40_000)
+    expect(r.invoice?.totals.grandTotalPaise).toBe(42_000)
+  })
+
+  it('blocks a wholesale bill without a customer and a B2B line without HSN', () => {
+    expect(evaluateCart([line(towel, { item: { ...towel, wholesalePrice: 150 } })], { ...ctx, channel: 'wholesale' }).errors.join()).toMatch(/wholesale customer/)
+    const buyer = '29PQRST6789K1Z' + gstinCheckChar('29PQRST6789K1Z')
+    const seller = '29ABCDE1234F1Z' + gstinCheckChar('29ABCDE1234F1Z')
+    const r = evaluateCart([line({ ...towel, hsnCode: null, wholesalePrice: 150 })], {
+      ...ctx, channel: 'wholesale', sellerGstin: seller, customer: { gstin: buyer, stateCode: '29' },
+    })
+    expect(r.canSubmit).toBe(false)
+    expect(r.lines[0]?.errors.join()).toMatch(/HSN code is required/)
+    expect(r.treatment.invoiceKind).toBe('b2b')
+  })
+
+  it('creates idempotency keys the database accepts', () => {
+    const a = newBillKey()
+    expect(a).toMatch(/^[A-Za-z0-9_-]{8,100}$/)
+    expect(newBillKey()).not.toBe(a)
+    const d = toSaleDraft([line(towel)], ctx, { customerId: null, customerName: null }, false, '', undefined, a)
+    expect(d.clientRequestId).toBe(a)
   })
 
   it('builds the server payload', () => {

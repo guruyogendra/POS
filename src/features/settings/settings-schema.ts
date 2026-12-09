@@ -4,6 +4,9 @@ import type { BusinessSettings } from '@/data/models'
 import { formatInvoiceNumber, shortFinancialYearLabel, financialYearLabel } from '@/domain/financial-year'
 import { isValidGstin } from '@/domain/gst'
 import { todayInIndia } from '@/domain/dates'
+import { stateName as gstStateName } from '@/domain/indian-states'
+
+import { GSTIN_INVALID_MESSAGE, gstIdentityIssues, PAN_INVALID_MESSAGE, PAN_RE } from './gst-identity'
 
 const text = (max = 200) => z.string().trim().max(max, { error: `At most ${max} characters` })
 const optionalPattern = (re: RegExp, msg: string) =>
@@ -21,12 +24,12 @@ export const settingsSchema = z
       .string()
       .trim()
       .transform((v) => v.toUpperCase())
-      .refine((v) => v === '' || isValidGstin(v), { error: 'Invalid GSTIN (format or check character)' }),
+      .refine((v) => v === '' || isValidGstin(v), { error: GSTIN_INVALID_MESSAGE }),
     pan: z
       .string()
       .trim()
       .transform((v) => v.toUpperCase())
-      .refine((v) => v === '' || /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(v), { error: 'PAN must look like ABCDE1234F' }),
+      .refine((v) => v === '' || PAN_RE.test(v), { error: PAN_INVALID_MESSAGE }),
     addressLine1: text(),
     addressLine2: text(),
     city: text(80),
@@ -49,7 +52,8 @@ export const settingsSchema = z
       .refine((v) => Number.isInteger(Math.round(v * 100)) && Math.abs(v * 100 - Math.round(v * 100)) < 1e-9, { error: 'At most 2 decimals' }),
     interestGraceDays: z.coerce.number({ error: 'Enter a number' }).int({ error: 'Whole days' }).min(0).max(365),
     blockCreditWhenOverdue: z.boolean(),
-    pricesIncludeTax: z.boolean(),
+    retailPricesIncludeTax: z.boolean(),
+    wholesalePricesIncludeTax: z.boolean(),
     roundOffInvoiceTotal: z.boolean(),
     invoicePrefix: z.string().trim().regex(/^[A-Za-z0-9]{1,8}$/, { error: '1–8 letters or digits' }),
     invoiceNumberPadding: z.coerce.number().int().min(1).max(10),
@@ -74,9 +78,7 @@ export const settingsSchema = z
         message: `Invoice numbers would be ${length} characters; GST allows at most 16. Shorten the prefix or padding.`,
       })
     }
-    if (v.gstin && v.stateCode && v.gstin.slice(0, 2) !== v.stateCode) {
-      ctx.addIssue({ code: 'custom', path: ['stateCode'], message: `GSTIN starts with ${v.gstin.slice(0, 2)}; the state code should match` })
-    }
+    for (const issue of gstIdentityIssues(v)) ctx.addIssue({ code: 'custom', path: [issue.path], message: issue.message })
   })
 
 export type SettingsFormInput = z.input<typeof settingsSchema>
@@ -102,7 +104,8 @@ export function toFormValues(s: BusinessSettings): SettingsFormInput {
     overdueInterestRatePercent: s.overdueInterestRatePercent,
     interestGraceDays: s.interestGraceDays,
     blockCreditWhenOverdue: s.blockCreditWhenOverdue,
-    pricesIncludeTax: s.pricesIncludeTax,
+    retailPricesIncludeTax: s.retailPricesIncludeTax,
+    wholesalePricesIncludeTax: s.wholesalePricesIncludeTax,
     roundOffInvoiceTotal: s.roundOffInvoiceTotal,
     invoicePrefix: s.invoicePrefix,
     invoiceNumberPadding: s.invoiceNumberPadding,
@@ -125,7 +128,8 @@ export function fromFormValues(v: SettingsFormOutput): BusinessSettings {
     addressLine1: orNull(v.addressLine1),
     addressLine2: orNull(v.addressLine2),
     city: orNull(v.city),
-    stateName: orNull(v.stateName),
+    // The state is picked from the GST state list; the name always follows the code.
+    stateName: v.stateCode ? (gstStateName(v.stateCode) ?? orNull(v.stateName)) : orNull(v.stateName),
     stateCode: orNull(v.stateCode),
     pincode: orNull(v.pincode),
     phone: orNull(v.phone),
@@ -136,7 +140,8 @@ export function fromFormValues(v: SettingsFormOutput): BusinessSettings {
     overdueInterestRatePercent: v.overdueInterestRatePercent,
     interestGraceDays: v.interestGraceDays,
     blockCreditWhenOverdue: v.blockCreditWhenOverdue,
-    pricesIncludeTax: v.pricesIncludeTax,
+    retailPricesIncludeTax: v.retailPricesIncludeTax,
+    wholesalePricesIncludeTax: v.wholesalePricesIncludeTax,
     roundOffInvoiceTotal: v.roundOffInvoiceTotal,
     invoicePrefix: v.invoicePrefix,
     invoiceNumberPadding: v.invoiceNumberPadding,

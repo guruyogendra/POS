@@ -25,6 +25,16 @@ export const catalogKeys = {
   inventoryPosition: ['catalog', 'inventory-position'] as const,
   customerPrices: (variantId: string) => ['catalog', 'customer-prices', variantId] as const,
   priceSuggestions: ['catalog', 'price-suggestions'] as const,
+  productTaxHistory: (productId: string) => ['catalog', 'product-tax-history', productId] as const,
+}
+
+/** Shared with the rest of the app (same key and query function as Settings / POS). */
+export const SETTINGS_KEY = ['settings'] as const
+
+/** Business settings, used here for the per-channel GST basis of prices. Readable by every member. */
+export function useBusinessSettings() {
+  const api = useApi()
+  return useQuery({ queryKey: SETTINGS_KEY, queryFn: () => api.settings.get(), staleTime: 60_000 })
 }
 
 export function useUnits() {

@@ -53,3 +53,11 @@ may access. Meters and pieces are always shown separately.
 - A cashier seeing or selling warehouse stock, even through direct API calls.
 - Staff touching stock at locations they aren't assigned to.
 - Editing or deleting history: movements are append-only. Mistakes are fixed with a correcting adjustment.
+
+## Screens (updated 2026-12-09)
+
+- **Retail Inventory** (`/inventory/retail`) shows only retail-shop locations: stock levels, rolls, movements, low stock, receiving and adjustments.
+- **Warehouse Inventory** (`/inventory/warehouse`) does the same for warehouse locations. It is hidden from cashiers, and the database refuses them anyway.
+- **Stock Transfers** (`/inventory/transfers`) is the request → approve → dispatch → receive workflow, on its own page. `?open=<id>` opens one transfer.
+- `/inventory` remains as a combined view of every location you can access.
+- Stock only increases through a documented receipt, a transfer receipt or an approved adjustment. The product catalogue and CSV import never create stock.

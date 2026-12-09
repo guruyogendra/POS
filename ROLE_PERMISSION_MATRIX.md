@@ -67,3 +67,23 @@ Enforcement points:
 | Monthly replenishment | Request: Warehouse staff, Manager or Owner → Approve: Manager (with access to both locations) or Owner → Dispatch: Warehouse staff at the source → Receive: staff with access to the retail shop (Manager / Owner) |
 | Approve suggested prices | Owner / Manager (`pricing.manage`) |
 | Inventory valuation | Owner, Manager, Accountant (`costs.view`) |
+
+## Screens by role (sidebar and route guards — the database enforces the same rules)
+
+| Screen | Needs | Owner | Manager | Cashier | Warehouse staff | Accountant |
+| --- | --- | :-: | :-: | :-: | :-: | :-: |
+| Retail POS (`/pos/retail`) | sales.create | ✔ | ✔ | ✔ | | |
+| Wholesale POS (`/pos/wholesale`) | sales.wholesale | ✔ | ✔ | | | |
+| Retail Inventory | inventory.view | ✔ | ✔ | ✔ (retail shop) | ✔ (assigned) | ✔ (read) |
+| Warehouse Inventory | inventory.all_locations / receive / transfer / transfers.approve | ✔ | ✔ (assigned) | | ✔ (assigned) | ✔ (read) |
+| Stock Transfers | inventory.transfer / transfers.approve / inventory.all_locations | ✔ | ✔ | | ✔ | ✔ (read) |
+| GST rate changes (Settings → GST rates) | settings.manage | ✔ | view | | | view |
+| Tax basis per channel (Settings → GST) | settings.manage | ✔ | view | | | view |
+
+GST rules enforced in the database for every role (see GST_CALCULATION_RULES.md):
+- a wholesale bill needs a customer and a place of supply;
+- a B2B bill needs a valid buyer GSTIN, the business GSTIN and HSN codes;
+- GST rate changes need `settings.manage`, an effective date (today or later) and a reason;
+- the GST rate history is append-only.
+
+Browser-tested in the development preview on 2026-12-09: 43/43 role/page checks passed.

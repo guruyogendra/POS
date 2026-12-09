@@ -2,7 +2,20 @@ import { describe, expect, it } from 'vitest'
 
 import type { ProductDetail, ProductInput } from '@/data/models'
 
-import { analyzeImport, buildImportPlan, IMPORT_COLUMNS, parseMoney, parsePriceStatus, parseUnit, type ImportContext } from './catalog-import'
+import {
+  analyzeImport,
+  buildImportPlan,
+  DRAFT_STATUS_TEXT,
+  IMPORT_COLUMNS,
+  parseMoney,
+  parsePriceStatus,
+  parseUnit,
+  summarizeAnalysis,
+  TEMPLATE_HEADERS,
+  type ImportContext,
+} from './catalog-import'
+import templateCsv from '../../../INITIAL_PRODUCT_IMPORT_TEMPLATE.csv?raw'
+
 import { parseCsv } from './csv'
 import { runImport, type ImportApi } from './import-runner'
 
@@ -29,6 +42,11 @@ const baseCtx = (over: Partial<ImportContext> = {}): ImportContext => ({
     { id: 'u-pc', kind: 'piece' },
   ],
   hsnCodes: [{ id: 'hsn-1', code: '6109', defaultTaxRateId: 'tax-5' }],
+  taxRates: [
+    { id: 'tax-5', name: 'Test GST A', ratePercent: 5, isActive: true },
+    { id: 'tax-12', name: 'Test GST B', ratePercent: 12, isActive: true },
+  ],
+  taxBasis: { retailPricesIncludeTax: true, wholesalePricesIncludeTax: false },
   existingVariants: [
     {
       variantId: 'v-existing',
@@ -40,6 +58,8 @@ const baseCtx = (over: Partial<ImportContext> = {}): ImportContext => ({
       uom: 'piece',
       retailPrice: 500,
       wholesalePrice: 450,
+      hsnCode: null,
+      gstRatePercent: 5,
     },
   ],
   canManageCatalog: true,
@@ -53,7 +73,7 @@ const newVestRow = (over: Partial<Record<string, string>> = {}) =>
     'Product Code': 'VST-1',
     Category: 'Vests',
     Brand: 'Ramraj',
-    'Unit (meter|piece)': 'piece',
+    Unit: 'piece',
     SKU: 'VST-1-S',
     Size: 'S',
     Colour: 'White',
@@ -77,7 +97,10 @@ describe('field parsers', () => {
     expect(parseUnit('pcs')).toBe('piece')
     expect(parseUnit('kg')).toBeNull()
     expect(parsePriceStatus('confirmed')).toBe('CONFIRMED')
-    expect(parsePriceStatus('Needs owner confirmation')).toBe('NEEDS_OWNER_CONFIRMATION')
+    expect(parsePriceStatus('Needs owner confirmation')).toBe('DRAFT')
+    expect(parsePriceStatus(DRAFT_STATUS_TEXT)).toBe('DRAFT')
+    expect(parsePriceStatus('draft - owner price confirmation required')).toBe('DRAFT')
+    expect(parsePriceStatus('Draft')).toBe('DRAFT')
     expect(parsePriceStatus('maybe')).toBeNull()
   })
 })
@@ -106,16 +129,16 @@ describe('analyzeImport', () => {
     const a = analyzeImport(
       [
         HEADER,
-        newVestRow({ 'Product Name': '', Category: 'Nope', 'Unit (meter|piece)': 'kg', 'Retail Price': '12.345', 'Price Status': 'MAYBE' }),
+        newVestRow({ 'Product Name': '', Category: 'Nope', Unit: 'kg', 'Retail Price': '12.345', 'Price Status': 'MAYBE' }),
       ],
       baseCtx(),
     )
     const errors = a.rows[0]!.errors.join('\n')
     expect(errors).toMatch(/Product Name is required/)
     expect(errors).toMatch(/Unknown category "Nope"/)
-    expect(errors).toMatch(/Unit must be meter or piece/)
-    expect(errors).toMatch(/Retail Price must be an amount/)
-    expect(errors).toMatch(/Price Status must be CONFIRMED or NEEDS_OWNER_CONFIRMATION/)
+    expect(errors).toMatch(/Invalid unit "kg"/)
+    expect(errors).toMatch(/Invalid Retail Price/)
+    expect(errors).toMatch(/Price Status must be CONFIRMED or DRAFT/)
   })
 
   it('requires a price status when a price is given', () => {
@@ -128,16 +151,16 @@ describe('analyzeImport', () => {
     expect(a.rows.every((r) => r.errors.some((e) => /more than once/.test(e)))).toBe(true)
   })
 
-  it('marks unknown brands and attribute values as "will be created"', () => {
-    const a = analyzeImport([HEADER, newVestRow({ Brand: 'NewBrand', Size: 'XL', Fabric: 'Modal' })], baseCtx())
+  it('marks unknown attribute values as "will be created" but rejects unknown brands', () => {
+    const a = analyzeImport([HEADER, newVestRow({ Size: 'XL', Fabric: 'Modal' }), newVestRow({ SKU: 'VST-1-M', Brand: 'Ramraaj' })], baseCtx())
     const r = a.rows[0]!
     expect(r.errors).toEqual([])
-    expect(r.info).toEqual(expect.arrayContaining(['Brand "NewBrand" will be created', 'Size "XL" will be created', 'Fabric "Modal" will be created']))
+    expect(r.info).toEqual(expect.arrayContaining(['Size "XL" will be created', 'Fabric "Modal" will be created']))
+    expect(a.rows[1]!.errors.join()).toMatch(/Unknown brand "Ramraaj"/)
   })
 
-  it('treats unknown brands/values as errors without catalog.manage', () => {
-    const a = analyzeImport([HEADER, newVestRow({ Brand: 'NewBrand', Size: 'XL' })], baseCtx({ canManageCatalog: false }))
-    expect(a.rows[0]!.errors.join()).toMatch(/Unknown brand/)
+  it('treats unknown attribute values as errors without catalog.manage', () => {
+    const a = analyzeImport([HEADER, newVestRow({ Size: 'XL' })], baseCtx({ canManageCatalog: false }))
     expect(a.rows[0]!.errors.join()).toMatch(/Unknown size/)
   })
 
@@ -147,7 +170,7 @@ describe('analyzeImport', () => {
     const r = a.rows[0]!
     expect(r.errors).toEqual([])
     expect(r.existingVariantId).toBe('v-existing')
-    expect(r.info.join()).toMatch(/update existing variant/)
+    expect(r.info.join()).toMatch(/Existing SKU → matched, not duplicated/)
     expect(r.prices).toEqual([
       { tier: 'retail', price: 500, current: 500, action: 'unchanged' },
       { tier: 'wholesale', price: 460, current: 450, action: 'live' },
@@ -165,9 +188,11 @@ describe('analyzeImport', () => {
     expect(a.rows[1]!.errors.join()).toMatch(/Category differs from line 2/)
   })
 
-  it('NEEDS_OWNER_CONFIRMATION always becomes a suggestion', () => {
-    const a = analyzeImport([HEADER, newVestRow({ 'Price Status': 'NEEDS_OWNER_CONFIRMATION' })], baseCtx())
+  it('DRAFT always becomes a suggestion, never a live price', () => {
+    const a = analyzeImport([HEADER, newVestRow({ 'Price Status': DRAFT_STATUS_TEXT })], baseCtx())
+    expect(a.rows[0]!.priceStatus).toBe('DRAFT')
     expect(a.rows[0]!.prices.map((p) => p.action)).toEqual(['suggest', 'suggest'])
+    expect(a.rows[0]!.warnings.join()).toMatch(/NOT a live price/)
   })
 
   it('CONFIRMED without pricing.manage becomes a suggestion and purchase cost is ignored', () => {
@@ -184,32 +209,112 @@ describe('analyzeImport', () => {
     expect(a.rows[0]!.warnings.join()).toMatch(/not a valid quantity/)
   })
 
-  it('reads a real CSV text with BOM and quoted fields', () => {
-    const text = '﻿' + HEADER.join(',') + '\r\n"Test Vest, white",VST-1,Vests,Ramraj,piece,VST-1-S,,S,White,,,,,,,,,120,100,CONFIRMED,,,"note, with comma"\r\n'
+  it('reads a real CSV text with BOM and quoted fields (template column order)', () => {
+    const header = TEMPLATE_HEADERS.join(',')
+    expect(header).toBe(
+      'Product Name,Product Code,Category,Brand,Variant Label,Size,Dimension,Colour,Design,Fabric,Width,Length,GSM,Unit,SKU,Barcode,Retail Price,Wholesale Price,Tax Basis,GST Rate,HSN,Stock Location,Price Status,Notes',
+    )
+    const text = '﻿' + header + '\r\n"Test Vest, white",VST-1,Vests,Ramraj,Small white,S,,White,,,,,,piece,VST-1-S,,120,100,retail incl. GST / wholesale + GST,,,Retail shop,CONFIRMED,"note, with comma"\r\n'
     const a = analyzeImport(parseCsv(text), baseCtx())
     expect(a.rows[0]!.errors).toEqual([])
     expect(a.rows[0]!.values.productName).toBe('Test Vest, white')
     expect(a.rows[0]!.values.notes).toBe('note, with comma')
+    expect(a.rows[0]!.values.variantLabel).toBe('Small white')
+    expect(a.rows[0]!.info.join()).toMatch(/no stock is created/)
+  })
+
+  it('rejects a new product that duplicates an existing product name under another code', () => {
+    const a = analyzeImport([HEADER, newVestRow({ 'Product Name': 'test  2 in 1', 'Product Code': 'NEW-CODE' })], baseCtx())
+    expect(a.rows[0]!.errors.join()).toMatch(/already exists with code 5045000/)
+  })
+
+  it('rejects a barcode already used by another variant', () => {
+    const ctx = baseCtx()
+    ctx.existingVariants[0]!.barcode = 'BAR-0001'
+    const a = analyzeImport([HEADER, newVestRow({ Barcode: 'bar-0001' })], ctx)
+    expect(a.rows[0]!.errors.join()).toMatch(/barcode bar-0001 is already used by SKU EX-1/)
+  })
+
+  it('validates GST rate references and HSN format, and never guesses a missing rate', () => {
+    const a = analyzeImport(
+      [
+        HEADER,
+        newVestRow({ 'GST Rate': 'test gst b', HSN: '6109' }),
+        newVestRow({ 'Product Code': 'VST-2', 'Product Name': 'Vest 2', SKU: 'VST-2-S', 'GST Rate': '5%' }),
+        newVestRow({ 'Product Code': 'VST-3', 'Product Name': 'Vest 3', SKU: 'VST-3-S', HSN: '61091' }),
+        newVestRow({ 'Product Code': 'VST-4', 'Product Name': 'Vest 4', SKU: 'VST-4-S' }),
+        newVestRow({ 'Product Code': 'VST-5', 'Product Name': 'Vest 5', SKU: 'VST-5-S', HSN: '6109' }),
+      ],
+      baseCtx(),
+    )
+    const [named, unknown, badHsn, blank, fromHsn] = a.rows
+    expect(named!.errors).toEqual([])
+    expect(named!.taxRateId).toBe('tax-12')
+    expect(named!.warnings.join()).toMatch(/differs from the default rate of HSN 6109/)
+    expect(unknown!.errors.join()).toMatch(/Unknown GST rate "5%"/)
+    expect(badHsn!.errors.join()).toMatch(/Invalid HSN "61091"/)
+    expect(blank!.errors).toEqual([])
+    expect(blank!.taxRateId).toBeNull()
+    expect(blank!.missingGstRate).toBe(true)
+    expect(blank!.missingHsn).toBe(true)
+    expect(blank!.warnings.join()).toMatch(/GST rate not set/)
+    expect(fromHsn!.taxRateId).toBe('tax-5')
+    expect(fromHsn!.info.join()).toMatch(/taken from the HSN 6109 default/)
+  })
+
+  it('flags a tax basis that differs from the business setting, and zero prices', () => {
+    const a = analyzeImport([HEADER, newVestRow({ 'Tax Basis': 'retail + GST / wholesale + GST', 'Wholesale Price': '0' })], baseCtx())
+    expect(a.rows[0]!.warnings.join()).toMatch(/differs from the business setting \(retail incl\. GST \/ wholesale \+ GST\)/)
+    expect(a.rows[0]!.errors.join()).toMatch(/Wholesale Price must be more than 0/)
+    const ok = analyzeImport([HEADER, newVestRow({ 'Tax Basis': 'Retail incl. GST / Wholesale + GST' })], baseCtx())
+    expect(ok.rows[0]!.warnings.join()).not.toMatch(/Tax Basis/)
+  })
+
+  it('warns when an attribute does not fit the category (size on a dhoti)', () => {
+    const a = analyzeImport([HEADER, newVestRow({ Category: 'Dhotis', Size: 'S' })], baseCtx())
+    expect(a.rows[0]!.warnings.join()).toMatch(/Size is not normally used for Dhotis/)
+  })
+
+  it('summarises the preview', () => {
+    const a = analyzeImport(
+      [
+        HEADER,
+        newVestRow(),
+        newVestRow({ SKU: 'VST-1-M', Size: 'M', 'Price Status': DRAFT_STATUS_TEXT }),
+        newVestRow({ 'Product Code': '5045000', 'Product Name': 'Test 2 in 1', Category: 'Dhotis', SKU: 'EX-1', Size: '', 'Retail Price': '500', 'Wholesale Price': '450' }),
+        newVestRow({ SKU: '' }),
+      ],
+      baseCtx(),
+    )
+    expect(summarizeAnalysis(a)).toMatchObject({
+      rows: 4,
+      ready: 3,
+      withErrors: 1,
+      newProducts: 1,
+      newVariants: 2,
+      existingMatched: 1,
+      livePrices: 2,
+      draftSuggestions: 2,
+      draftRows: 1,
+      missingGstRate: 2,
+      missingHsn: 3,
+    })
   })
 })
 
 describe('buildImportPlan', () => {
-  it('groups rows by product code and lists brands/attributes to create', () => {
-    const a = analyzeImport(
-      [HEADER, newVestRow({ Brand: 'NewBrand', Size: 'XL' }), newVestRow({ Brand: 'NewBrand', SKU: 'VST-1-M', Size: 'M' }), newVestRow({ SKU: '' })],
-      baseCtx(),
-    )
+  it('groups rows by product code and lists attributes to create', () => {
+    const a = analyzeImport([HEADER, newVestRow({ Size: 'XL' }), newVestRow({ SKU: 'VST-1-M', Size: 'M' }), newVestRow({ SKU: '' })], baseCtx())
     const plan = buildImportPlan(a, baseCtx())
     expect(plan.products).toHaveLength(1)
     expect(plan.products[0]!.variants.map((v) => v.sku)).toEqual(['VST-1-S', 'VST-1-M'])
-    expect(plan.brandsToCreate).toEqual([{ name: 'NewBrand', categoryIds: ['cat-vests'] }])
     expect(plan.attributesToCreate).toEqual([{ attribute: 'size', value: 'XL', categoryIds: ['cat-vests'] }])
     expect(plan.skipped).toHaveLength(1)
     expect(plan.skipped[0]!.line).toBe(4)
   })
 
   it('leaves existing variants untouched when nothing changes and keeps suggestions separate', () => {
-    const row = newVestRow({ 'Product Code': '5045000', Category: 'Dhotis', SKU: 'EX-1', 'Retail Price': '999', 'Wholesale Price': '450', 'Price Status': 'NEEDS_OWNER_CONFIRMATION' })
+    const row = newVestRow({ 'Product Code': '5045000', Category: 'Dhotis', SKU: 'EX-1', 'Retail Price': '999', 'Wholesale Price': '450', 'Price Status': DRAFT_STATUS_TEXT })
     const plan = buildImportPlan(analyzeImport([HEADER, row], baseCtx()), baseCtx())
     const p = plan.products[0]!
     expect(p.variants).toEqual([])
@@ -226,7 +331,6 @@ function fakeApi(existing: ProductDetail) {
   const suggestions: { variantId: string; tier: string; price: number; source?: string }[] = []
   const products = new Map<string, ProductDetail>([[existing.id, existing]])
   const api: ImportApi = {
-    brands: { save: async () => 'br-new' },
     attributeScopes: { set: async () => undefined },
     catalog: {
       saveAttribute: async () => undefined,
@@ -297,8 +401,8 @@ const existingProduct: ProductDetail = {
 const runCtx = { organizationId: 'org', brands: baseCtx().brands, units: baseCtx().units, hsnCodes: baseCtx().hsnCodes, canViewCosts: true }
 
 describe('runImport', () => {
-  it('NEEDS_OWNER_CONFIRMATION on an existing SKU never calls save_product and creates suggestions only', async () => {
-    const row = newVestRow({ 'Product Code': '5045000', Category: 'Dhotis', SKU: 'EX-1', 'Retail Price': '999', 'Wholesale Price': '888', 'Price Status': 'NEEDS_OWNER_CONFIRMATION' })
+  it('DRAFT on an existing SKU never calls save_product and creates suggestions only', async () => {
+    const row = newVestRow({ 'Product Code': '5045000', Category: 'Dhotis', SKU: 'EX-1', 'Retail Price': '999', 'Wholesale Price': '888', 'Price Status': DRAFT_STATUS_TEXT })
     const plan = buildImportPlan(analyzeImport([HEADER, row], baseCtx()), baseCtx())
     const { api, saved, suggestions } = fakeApi(existingProduct)
     const summary = await runImport(api, plan, runCtx)
@@ -345,7 +449,7 @@ describe('runImport', () => {
     expect(v.purchaseCost).toBeUndefined()
     expect(v.sizeId).toBe('sz-s')
     expect(v.colourId).toBe('col-white')
-    expect(saved[0]!.taxRateId).toBe('tax-5')
+    expect(saved[0]!.taxRateId).toBe('tax-5') // the HSN's configured default, not a guess
     expect(suggestions).toHaveLength(2)
     expect(summary).toMatchObject({ productsCreated: 1, variantsCreated: 1, livePricesSet: 0, suggestionsCreated: 2 })
   })
@@ -359,5 +463,83 @@ describe('runImport', () => {
     const summary = await runImport(api, plan, runCtx)
     expect(summary.failures).toEqual([{ productCode: 'VST-1', lines: [2], message: 'boom' }])
     expect(summary.productsCreated).toBe(0)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// The repository template (INITIAL_PRODUCT_IMPORT_TEMPLATE.csv) against a context like the seeded database
+// ---------------------------------------------------------------------------
+describe('INITIAL_PRODUCT_IMPORT_TEMPLATE.csv', () => {
+  const categories = [
+    'Bedsheets', 'Lungi', 'Dhotis', 'Towels', 'Bath towels', 'Hand towels', 'Face towels', 'Trousers', 'Vests', 'Briefs',
+    'Cotton fabrics', 'Linen fabrics', 'Silk products', 'Handloom products', 'Other textile products',
+  ].map((name) => ({ id: `cat-${name}`, name }))
+  const brands = ['Ramraj', 'Jansons', 'Poomex', 'Uthayam', 'Everyday', 'Uthsav', 'Bamboo', 'RoyalKing'].map((name) => ({ id: `br-${name}`, name }))
+  const sizes = ['S', 'M', 'L', 'XL', 'XXL', 'XXXL', 'Single', 'Double', 'King size', 'Queen size', 'Bath towel', 'Hand towel', 'Face towel']
+  // No GST rates and no HSN codes are configured: the template must not depend on any.
+  const ctx = baseCtx({
+    categories,
+    brands,
+    attributes: sizes.map((value) => ({ id: `sz-${value}`, attribute: 'size' as const, value })),
+    hsnCodes: [],
+    taxRates: [],
+    existingVariants: [
+      {
+        variantId: 'v-ramraj',
+        productId: 'p-ramraj',
+        productCode: '5045000',
+        productName: 'Ramraj 2 in 1',
+        sku: '5045000',
+        barcode: null,
+        uom: 'piece',
+        retailPrice: 450,
+        wholesalePrice: 400,
+      },
+    ],
+  })
+  const analysis = analyzeImport(parseCsv(templateCsv), ctx)
+
+  it('uses exactly the template columns and has no row errors', () => {
+    expect(parseCsv(templateCsv)[0]).toEqual(TEMPLATE_HEADERS)
+    expect(analysis.fileErrors).toEqual([])
+    expect(analysis.unknownColumns).toEqual([])
+    expect(analysis.rows.filter((r) => r.errors.length > 0).map((r) => [r.line, r.errors])).toEqual([])
+  })
+
+  it('keeps Ramraj 2 in 1 as the existing CONFIRMED 450 / 400 product (matched, unchanged, not duplicated)', () => {
+    const ramraj = analysis.rows.filter((r) => r.values.productName === 'Ramraj 2 in 1')
+    expect(ramraj).toHaveLength(1)
+    const r = ramraj[0]!
+    expect(r.priceStatus).toBe('CONFIRMED')
+    expect(r.existingVariantId).toBe('v-ramraj')
+    expect(r.prices).toEqual([
+      { tier: 'retail', price: 450, current: 450, action: 'unchanged' },
+      { tier: 'wholesale', price: 400, current: 400, action: 'unchanged' },
+    ])
+  })
+
+  it('marks every other row DRAFT with prices only as suggestions within ₹60–₹400, and no GST/HSN/cost/stock values', () => {
+    const others = analysis.rows.filter((r) => r.values.productCode !== '5045000')
+    expect(others.length).toBeGreaterThan(20)
+    for (const r of others) {
+      expect(r.priceStatus).toBe('DRAFT')
+      expect(r.values.gstRate).toBe('')
+      expect(r.values.hsn).toBe('')
+      expect(r.values.purchaseCost).toBe('')
+      expect(r.values.warehouseOpening + r.values.retailOpening).toBe('')
+      for (const p of r.prices) {
+        expect(p.action).toBe('suggest')
+        expect(p.price).toBeGreaterThanOrEqual(60)
+        expect(p.price).toBeLessThanOrEqual(400)
+      }
+    }
+    const plan = buildImportPlan(analysis, ctx)
+    expect(plan.products.flatMap((p) => p.variants).every((v) => Object.keys(v.livePrices).length === 0)).toBe(true)
+    expect(plan.products.every((p) => p.taxRateId === null)).toBe(true)
+    expect(summarizeAnalysis(analysis)).toMatchObject({ withErrors: 0, livePrices: 0, existingMatched: 1 })
+  })
+
+  it('uses category-appropriate attributes (no attribute warnings)', () => {
+    expect(analysis.rows.flatMap((r) => r.warnings).filter((w) => /not normally used/.test(w))).toEqual([])
   })
 })

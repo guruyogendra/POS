@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { useApi } from '@/data/api-context'
 import { errorMessage } from '@/data/errors'
+import type { LocationType } from '@/data/models'
 import { useAuth } from '@/features/auth/use-auth'
 import { formatStock } from '@/lib/format'
 
@@ -53,10 +54,13 @@ export function ReceiveRollDialog({
   open,
   onOpenChange,
   onPrintLabel,
+  locationType,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   onPrintLabel: (rollCode: string) => void
+  /** Only offer locations of this type (retail / warehouse inventory pages). */
+  locationType?: LocationType
 }) {
   const [received, setReceived] = useState<{ code: string; length: number } | null>(null)
   const close = () => {
@@ -95,18 +99,26 @@ export function ReceiveRollDialog({
             </DialogFooter>
           </div>
         ) : (
-          open && <ReceiveRollForm onCancel={close} onReceived={(code, length) => setReceived({ code, length })} />
+          open && <ReceiveRollForm locationType={locationType} onCancel={close} onReceived={(code, length) => setReceived({ code, length })} />
         )}
       </DialogContent>
     </Dialog>
   )
 }
 
-function ReceiveRollForm({ onCancel, onReceived }: { onCancel: () => void; onReceived: (code: string, length: number) => void }) {
+function ReceiveRollForm({
+  locationType,
+  onCancel,
+  onReceived,
+}: {
+  locationType?: LocationType
+  onCancel: () => void
+  onReceived: (code: string, length: number) => void
+}) {
   const api = useApi()
   const { can } = useAuth()
   const invalidate = useInvalidateStock()
-  const warehouses = useActiveMyLocations()
+  const warehouses = useActiveMyLocations(locationType)
   const suppliers = useQuery({
     queryKey: supplierKeys.list(''),
     queryFn: () => api.suppliers.list(),

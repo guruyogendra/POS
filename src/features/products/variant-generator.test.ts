@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { effectivePattern, generateVariants, renderSku, sanitizeSku, sanitizeSkuPart } from './variant-generator'
+import { defaultPatternFor, effectivePattern, generateVariants, generateVariantsByAxes, renderSku, sanitizeSku, sanitizeSkuPart } from './variant-generator'
 
 const S = { id: 's', value: 'S' }
 const M = { id: 'm', value: 'M' }
@@ -91,5 +91,42 @@ describe('generateVariants', () => {
       existing: [],
     })
     expect(r.variants.map((v) => v.sku)).toEqual(['LG-White-Check', 'LG-White-Stripe'])
+  })
+})
+
+describe('generateVariantsByAxes (category-specific attributes)', () => {
+  const L1 = { id: 'l1', value: '4 m' }
+  const L2 = { id: 'l2', value: '2 m' }
+  it('uses length instead of size for dhotis, with a matching default pattern', () => {
+    const pattern = defaultPatternFor(['length', 'colour', 'design'])
+    expect(pattern).toBe('{CODE}-{LENGTH}-{COLOUR}')
+    const r = generateVariantsByAxes({
+      productCode: 'DH',
+      pattern,
+      axes: [
+        { kind: 'length', values: [L1, L2] },
+        { kind: 'colour', values: [WHITE] },
+        { kind: 'design', values: [] },
+      ],
+      existing: [],
+    })
+    expect(r.variants).toEqual([
+      { sku: 'DH-4-m-White', ids: { length: 'l1', colour: 'w', design: '' } },
+      { sku: 'DH-2-m-White', ids: { length: 'l2', colour: 'w', design: '' } },
+    ])
+  })
+
+  it('appends tokens for GSM / dimension axes and skips existing combinations', () => {
+    const r = generateVariantsByAxes({
+      productCode: 'TW',
+      pattern: '{CODE}',
+      axes: [
+        { kind: 'size', values: [{ id: 'bath', value: 'Bath towel' }] },
+        { kind: 'gsm', values: [{ id: 'g4', value: '400' }, { id: 'g5', value: '500' }] },
+      ],
+      existing: [{ sku: 'X', ids: { size: 'bath', gsm: 'g5' } }],
+    })
+    expect(r.variants.map((v) => v.sku)).toEqual(['TW-400'])
+    expect(r.skippedExisting).toBe(1)
   })
 })

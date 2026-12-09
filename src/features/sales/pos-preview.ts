@@ -2,6 +2,7 @@ import type { BusinessSettings, Customer, InvoiceDetail, SaleChannel } from '@/d
 import { addDays, todayInIndia } from '@/domain/dates'
 import { financialYearLabel } from '@/domain/financial-year'
 import type { SupplyType } from '@/domain/gst'
+import type { TaxTreatment } from '@/domain/gst-treatment'
 import type { InvoiceResult } from '@/domain/invoice'
 import { bpToPercent, paiseToRupees } from '@/domain/money'
 import { fromMilli } from '@/domain/quantity'
@@ -13,6 +14,7 @@ export function previewToInvoiceDetail(params: {
   channel: SaleChannel
   supplyType: SupplyType
   placeOfSupplyStateCode: string
+  treatment: Pick<TaxTreatment, 'invoiceKind' | 'reviewReasons' | 'pricesIncludeTax'>
   customer: Customer | null
   walkInName: string
   isCreditSale: boolean
@@ -30,14 +32,19 @@ export function previewToInvoiceDetail(params: {
     channel: params.channel,
     status: 'issued',
     customerId: customer?.id ?? null,
-    customerName: customer?.name ?? (params.walkInName.trim() || 'Walk-in customer'),
+    customerName: customer ? customer.businessName?.trim() || customer.name : params.walkInName.trim() || 'Walk-in customer',
     customerGstin: customer?.gstin ?? null,
     customerPhone: customer?.phone ?? null,
     billingAddress: customer ? [customer.addressLine1, customer.addressLine2, customer.city, customer.stateName, customer.pincode].filter(Boolean).join(', ') || null : null,
     sellerStateCode: settings.stateCode ?? '—',
     placeOfSupplyStateCode: params.placeOfSupplyStateCode,
     supplyType: params.supplyType,
-    pricesIncludeTax: settings.pricesIncludeTax,
+    pricesIncludeTax: params.treatment.pricesIncludeTax,
+    invoiceKind: params.treatment.invoiceKind,
+    sellerGstin: settings.gstin,
+    sellerLegalName: settings.legalName ?? settings.tradeName,
+    customerStateCode: customer?.stateCode ?? null,
+    taxReviewReasons: [...params.treatment.reviewReasons],
     grossAmount: r(result.totals.grossPaise),
     discountAmount: r(result.totals.discountPaise),
     taxableAmount: r(result.totals.taxablePaise),

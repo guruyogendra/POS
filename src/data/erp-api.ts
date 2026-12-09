@@ -41,6 +41,8 @@ import type {
   Supplier,
   SupplierInput,
   TaxRate,
+  TaxRateVersion,
+  ProductTaxChange,
   TransferInput,
   Unit,
   Warehouse,
@@ -77,7 +79,8 @@ function mapSettings(r: RowOf<'business_settings'>): BusinessSettings {
     overdueInterestRatePercent: n(r.overdue_interest_rate),
     interestGraceDays: r.interest_grace_days,
     blockCreditWhenOverdue: r.block_credit_when_overdue,
-    pricesIncludeTax: r.prices_include_tax,
+    retailPricesIncludeTax: r.retail_prices_include_tax,
+    wholesalePricesIncludeTax: r.wholesale_prices_include_tax,
     roundOffInvoiceTotal: r.round_off_invoice_total,
     invoicePrefix: r.invoice_prefix,
     invoiceNumberPadding: r.invoice_number_padding,
@@ -133,6 +136,7 @@ function mapCustomer(r: RowOf<'customers'>): Customer {
     name: r.name,
     businessName: r.business_name,
     gstin: r.gstin,
+    pan: r.pan,
     phone: r.phone,
     email: r.email,
     addressLine1: r.address_line1,
@@ -314,7 +318,8 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
           overdue_interest_rate: s.overdueInterestRatePercent,
           interest_grace_days: s.interestGraceDays,
           block_credit_when_overdue: s.blockCreditWhenOverdue,
-          prices_include_tax: s.pricesIncludeTax,
+          retail_prices_include_tax: s.retailPricesIncludeTax,
+          wholesale_prices_include_tax: s.wholesalePricesIncludeTax,
           round_off_invoice_total: s.roundOffInvoiceTotal,
           invoice_prefix: s.invoicePrefix,
           invoice_number_padding: s.invoiceNumberPadding,
@@ -329,13 +334,48 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
       if (updated.length === 0) throw new AppError('You do not have permission to change settings.', '42501')
     },
     async listTaxRates(): Promise<TaxRate[]> {
-      const rows = await db.select('tax_rates', { order: [{ col: 'rate' }, { col: 'name' }] })
-      return rows.map((r) => ({ id: r.id, name: r.name, ratePercent: n(r.rate), isActive: r.is_active }))
+      const [rows, schedule] = await Promise.all([
+        db.select('tax_rates', { order: [{ col: 'rate' }, { col: 'name' }] }),
+        db.select('tax_rate_schedule'),
+      ])
+      const byId = new Map(schedule.map((s) => [s.tax_rate_id, s]))
+      return rows.map((r) => {
+        const s = byId.get(r.id)
+        return {
+          id: r.id,
+          name: r.name,
+          ratePercent: s?.current_rate != null ? n(s.current_rate) : n(r.rate),
+          isActive: r.is_active,
+          nextRatePercent: nn(s?.next_rate ?? null),
+          nextEffectiveFrom: s?.next_effective_from ?? null,
+        }
+      })
     },
-    async saveTaxRate(organizationId: string, input: Omit<TaxRate, 'id'> & { id?: string }): Promise<void> {
-      const row = { name: input.name.trim(), rate: input.ratePercent, is_active: input.isActive }
-      if (input.id) await updateOrFail('tax_rates', row, { id: input.id })
-      else await db.insert('tax_rates', { ...row, organization_id: organizationId })
+    /** Creates a rate, or renames / (de)activates one. Rate VALUES change only via setTaxRate. */
+    async saveTaxRate(organizationId: string, input: { id?: string; name: string; ratePercent: number; isActive: boolean }): Promise<void> {
+      if (input.id) await updateOrFail('tax_rates', { name: input.name.trim(), is_active: input.isActive }, { id: input.id })
+      else await db.insert('tax_rates', { name: input.name.trim(), rate: input.ratePercent, is_active: input.isActive, organization_id: organizationId })
+    },
+    /** Records a GST rate change with an effective date (today or later) and a reason. */
+    async setTaxRate(taxRateId: string, ratePercent: number, effectiveFrom: string, note: string): Promise<void> {
+      await db.rpc('set_tax_rate', { p_tax_rate_id: taxRateId, p_rate: ratePercent, p_effective_from: effectiveFrom, p_note: note })
+    },
+    async listTaxRateHistory(taxRateId?: string): Promise<TaxRateVersion[]> {
+      const rows = await db.select('tax_rate_version_details', {
+        filters: taxRateId ? [{ col: 'tax_rate_id', op: 'eq', value: taxRateId }] : [],
+        order: [{ col: 'effective_from', ascending: false }, { col: 'id', ascending: false }],
+        limit: 500,
+      })
+      return rows.map((r) => ({
+        id: r.id!,
+        taxRateId: r.tax_rate_id!,
+        taxRateName: r.tax_rate_name!,
+        ratePercent: n(r.rate),
+        effectiveFrom: r.effective_from!,
+        note: r.note,
+        createdAt: r.created_at!,
+        createdByName: r.created_by_name,
+      }))
     },
     async listDiscountLimits(): Promise<DiscountLimit[]> {
       const rows = await db.select('role_discount_limits')
@@ -536,6 +576,18 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
         },
       })
     },
+    /** Audit trail of HSN / GST-rate assignment changes for a product (ids; resolve names via listHsnCodes / settings.listTaxRates). */
+    async productTaxHistory(productId: string): Promise<ProductTaxChange[]> {
+      const rows = await db.select('product_tax_history', {
+        filters: [{ col: 'product_id', op: 'eq', value: productId }],
+        order: [{ col: 'changed_at', ascending: false }],
+        limit: 200,
+      })
+      return rows.map((r) => ({
+        id: r.id, productId: r.product_id, oldHsnCodeId: r.old_hsn_code_id, newHsnCodeId: r.new_hsn_code_id,
+        oldTaxRateId: r.old_tax_rate_id, newTaxRateId: r.new_tax_rate_id, changedAt: r.changed_at,
+      }))
+    },
     async listBulkRules(): Promise<BulkDiscountRuleModel[]> {
       const rows = await db.select('bulk_discount_rules', { order: [{ col: 'min_quantity' }] })
       return rows.map((r) => ({
@@ -569,6 +621,7 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
     name: c.name.trim(),
     business_name: blank(c.businessName),
     gstin: blank(c.gstin)?.toUpperCase() ?? null,
+    pan: blank(c.pan)?.toUpperCase() ?? null,
     phone: blank(c.phone),
     email: blank(c.email),
     address_line1: blank(c.addressLine1),
@@ -797,6 +850,7 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
       return db.rpc('create_sales_invoice', {
         p_payload: {
           channel: draft.channel,
+          client_request_id: draft.clientRequestId,
           customer_id: draft.customerId,
           customer_name: blank(draft.customerName),
           place_of_supply_state_code: blank(draft.placeOfSupplyStateCode),
@@ -859,6 +913,11 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
         placeOfSupplyStateCode: h.place_of_supply_state_code,
         supplyType: h.supply_type,
         pricesIncludeTax: h.prices_include_tax,
+        invoiceKind: h.invoice_kind === 'b2b' ? 'b2b' : 'b2c',
+        sellerGstin: h.seller_gstin,
+        sellerLegalName: h.seller_legal_name,
+        customerStateCode: h.customer_state_code,
+        taxReviewReasons: h.tax_review_reasons ?? [],
         grossAmount: n(h.gross_amount),
         discountAmount: n(h.discount_amount),
         taxableAmount: n(h.taxable_amount),

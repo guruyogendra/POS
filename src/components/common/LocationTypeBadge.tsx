@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils'
 import { LOCATION_TYPE_LABELS } from './location-type'
 
 const LOCATION_TYPE_CLASS: Record<LocationType, string> = {
-  retail: 'border-teal-300 bg-teal-50 text-teal-800 dark:border-teal-700 dark:bg-teal-950/40 dark:text-teal-200',
+  retail: 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-200',
   warehouse: 'border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-200',
 }
 

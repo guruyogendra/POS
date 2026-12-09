@@ -7,12 +7,10 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { Input } from '@/components/ui/input'
 import type { AttributeKind, AttributeScope, AttributeValue } from '@/data/models'
 
-import { ATTRIBUTE_LABELS, MONEY_RE, scopedAttributeValues } from './catalog-utils'
+import { ATTRIBUTE_FIELDS, MONEY_RE, scopedAttributeValues } from './catalog-utils'
+import { attributeLabel, type CategoryProfile } from './category-profiles'
 import { emptyVariant, type VariantFormValues } from './product-form-schema'
-import { DEFAULT_SKU_PATTERN, generateVariants } from './variant-generator'
-
-const KINDS = ['size', 'colour', 'design'] as const satisfies readonly AttributeKind[]
-type GenKind = (typeof KINDS)[number]
+import { AXIS_TOKENS, defaultPatternFor, generateVariantsByAxes } from './variant-generator'
 
 export function GenerateVariantsDialog({
   open,
@@ -24,6 +22,7 @@ export function GenerateVariantsDialog({
   productCode: string
   categoryId: string
   categoryName: string | undefined
+  profile: CategoryProfile
   attributes: AttributeValue[]
   scopes: AttributeScope[]
   canPrice: boolean
@@ -41,6 +40,7 @@ function GenerateVariantsBody({
   productCode,
   categoryId,
   categoryName,
+  profile,
   attributes,
   scopes,
   canPrice,
@@ -51,6 +51,7 @@ function GenerateVariantsBody({
   productCode: string
   categoryId: string
   categoryName: string | undefined
+  profile: CategoryProfile
   attributes: AttributeValue[]
   scopes: AttributeScope[]
   canPrice: boolean
@@ -58,30 +59,32 @@ function GenerateVariantsBody({
   onGenerate: (rows: VariantFormValues[]) => void
   onDone: () => void
 }) {
-  const [selected, setSelected] = useState<Record<GenKind, string[]>>({ size: [], colour: [], design: [] })
-  const [pattern, setPattern] = useState(DEFAULT_SKU_PATTERN)
+  const kinds = profile.generatorKinds
+  const [selected, setSelected] = useState<Partial<Record<AttributeKind, string[]>>>({})
+  const [pattern, setPattern] = useState(() => defaultPatternFor(kinds))
   const [retail, setRetail] = useState('')
   const [wholesale, setWholesale] = useState('')
   // Read once when the dialog opens (the form does not change while it is open).
   const [existing] = useState(getExisting)
 
-  const valuesOf = (kind: GenKind) => scopedAttributeValues(attributes, scopes, kind, categoryId)
-  const pick = (kind: GenKind) => {
-    const ids = new Set(selected[kind])
+  const valuesOf = (kind: AttributeKind) => scopedAttributeValues(attributes, scopes, kind, categoryId)
+  const pick = (kind: AttributeKind) => {
+    const ids = new Set(selected[kind] ?? [])
     return valuesOf(kind)
       .filter((a) => ids.has(a.id))
       .map((a) => ({ id: a.id, value: a.value }))
   }
-  const toggle = (kind: GenKind, id: string, on: boolean) =>
-    setSelected((s) => ({ ...s, [kind]: on ? [...s[kind], id] : s[kind].filter((x) => x !== id) }))
+  const toggle = (kind: AttributeKind, id: string, on: boolean) =>
+    setSelected((s) => {
+      const cur = s[kind] ?? []
+      return { ...s, [kind]: on ? [...cur, id] : cur.filter((x) => x !== id) }
+    })
 
-  const result = generateVariants({
+  const result = generateVariantsByAxes({
     productCode: productCode.trim(),
     pattern,
-    sizes: pick('size'),
-    colours: pick('colour'),
-    designs: pick('design'),
-    existing: existing.map((v) => ({ sku: v.sku, sizeId: v.sizeId, colourId: v.colourId, designId: v.designId })),
+    axes: kinds.map((kind) => ({ kind, values: pick(kind) })),
+    existing: existing.map((v) => ({ sku: v.sku, ids: Object.fromEntries(kinds.map((k) => [k, v[ATTRIBUTE_FIELDS[k]]])) })),
   })
   const priceError = (v: string) => (v.trim() !== '' && !MONEY_RE.test(v.trim()) ? 'Enter an amount of 0 or more, up to 2 decimals' : undefined)
   const invalid = Boolean(priceError(retail) || priceError(wholesale))
@@ -89,10 +92,8 @@ function GenerateVariantsBody({
   const submit = () => {
     const rows = result.variants.map((g) => ({
       ...emptyVariant(),
+      ...Object.fromEntries(kinds.map((k) => [ATTRIBUTE_FIELDS[k], g.ids[k] ?? ''])),
       sku: g.sku,
-      sizeId: g.sizeId,
-      colourId: g.colourId,
-      designId: g.designId,
       retailPrice: canPrice ? retail.trim() : '',
       wholesalePrice: canPrice ? wholesale.trim() : '',
     }))
@@ -105,20 +106,21 @@ function GenerateVariantsBody({
       <DialogHeader>
         <DialogTitle>Generate variants</DialogTitle>
         <DialogDescription>
-          Pick sizes × colours (and optionally designs). One variant is added per combination; combinations already in the form are skipped.
+          Pick {kinds.map((k) => attributeLabel(k, profile).toLowerCase()).join(' × ')} values. One variant is added per combination; combinations already in the form are
+          skipped. Other attributes can be set on each variant afterwards.
         </DialogDescription>
       </DialogHeader>
       {!categoryId && (
         <p className="flex items-start gap-2 text-sm text-muted-foreground">
-          <Info className="mt-0.5 size-4 shrink-0" aria-hidden /> Choose the product category first to see the sizes used in that category.
+          <Info className="mt-0.5 size-4 shrink-0" aria-hidden /> Choose the product category first to see the attributes used in that category.
         </p>
       )}
       <div className="grid gap-4 sm:grid-cols-3">
-        {KINDS.map((kind) => {
+        {kinds.map((kind) => {
           const values = valuesOf(kind)
           return (
             <fieldset key={kind} className="grid content-start gap-1.5 rounded-md border p-3">
-              <legend className="px-1 text-sm font-medium">{ATTRIBUTE_LABELS[kind]}</legend>
+              <legend className="px-1 text-sm font-medium">{attributeLabel(kind, profile)}</legend>
               {values.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
                   No values{categoryName ? ` for ${categoryName}` : ''}. Add them in Catalogue masters → Attributes.
@@ -133,7 +135,7 @@ function GenerateVariantsBody({
                           id={cid}
                           type="checkbox"
                           className="size-4 accent-primary"
-                          checked={selected[kind].includes(a.id)}
+                          checked={(selected[kind] ?? []).includes(a.id)}
                           onChange={(e) => toggle(kind, a.id, e.target.checked)}
                         />
                         {a.value}
@@ -147,7 +149,7 @@ function GenerateVariantsBody({
         })}
       </div>
       <div className="grid gap-4 sm:grid-cols-3">
-        <FormField label="SKU pattern" htmlFor="gen-pattern" hint="Tokens: {CODE} {SIZE} {COLOUR} {DESIGN}. Unsafe characters are removed." className="sm:col-span-3">
+        <FormField label="SKU pattern" htmlFor="gen-pattern" hint={`Tokens: {CODE} ${kinds.map((k) => `{${AXIS_TOKENS[k]}}`).join(' ')}. Unsafe characters are removed.`} className="sm:col-span-3">
           <Input id="gen-pattern" value={pattern} onChange={(e) => setPattern(e.target.value)} autoComplete="off" />
         </FormField>
         <FormField label="Default retail price" htmlFor="gen-retail" error={priceError(retail)} hint={canPrice ? 'Optional' : 'Needs the pricing permission'}>

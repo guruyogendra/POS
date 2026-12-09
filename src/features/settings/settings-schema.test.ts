@@ -24,7 +24,8 @@ const base: BusinessSettings = {
   overdueInterestRatePercent: 18,
   interestGraceDays: 0,
   blockCreditWhenOverdue: false,
-  pricesIncludeTax: false,
+  retailPricesIncludeTax: true,
+  wholesalePricesIncludeTax: false,
   roundOffInvoiceTotal: true,
   invoicePrefix: 'INV',
   invoiceNumberPadding: 5,
@@ -54,6 +55,21 @@ describe('settings form schema', () => {
     const mismatch = settingsSchema.safeParse({ ...toFormValues(base), gstin, stateCode: '33' })
     expect(mismatch.error?.issues.some((i) => i.path[0] === 'stateCode')).toBe(true)
     expect(settingsSchema.safeParse({ ...toFormValues(base), gstin: body + 'Q' === gstin ? body + 'R' : body + 'Q' }).success).toBe(false)
+  })
+
+  it('requires the PAN to match GSTIN characters 3–12 when both are given', () => {
+    const body = '29ABCDE1234F1Z'
+    const gstin = body + gstinCheckChar(body)
+    expect(settingsSchema.safeParse({ ...toFormValues(base), gstin, pan: 'abcde1234f', stateCode: '29' }).success).toBe(true)
+    const r = settingsSchema.safeParse({ ...toFormValues(base), gstin, pan: 'ZZZZZ9999Z', stateCode: '29' })
+    expect(r.error?.issues.map((i) => i.path[0])).toEqual(['pan'])
+    // PAN alone is fine (no GSTIN to compare against)
+    expect(settingsSchema.safeParse({ ...toFormValues(base), pan: 'ZZZZZ9999Z' }).success).toBe(true)
+  })
+
+  it('keeps the per-channel tax basis toggles and derives the state name from the code', () => {
+    const parsed = settingsSchema.parse({ ...toFormValues(base), retailPricesIncludeTax: false, wholesalePricesIncludeTax: true, stateCode: '33', stateName: 'stale' })
+    expect(fromFormValues(parsed)).toMatchObject({ retailPricesIncludeTax: false, wholesalePricesIncludeTax: true, stateCode: '33', stateName: 'Tamil Nadu' })
   })
 
   it('converts optional numbers and validates ranges', () => {

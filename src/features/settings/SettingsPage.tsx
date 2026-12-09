@@ -1,7 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, type ReactNode } from 'react'
-import { Controller, useForm, useWatch, type Control } from 'react-hook-form'
+import { Controller, useForm, useWatch, type Control, type UseFormReturn } from 'react-hook-form'
 import { toast } from 'sonner'
 
 import { FormField } from '@/components/common/FormField'
@@ -20,6 +20,7 @@ import { errorMessage } from '@/data/errors'
 import { computeOverdueInterest } from '@/domain/credit'
 import { addDays, todayInIndia } from '@/domain/dates'
 import { financialYearLabel, financialYearRange } from '@/domain/financial-year'
+import { GST_STATES, stateLabel, stateName as gstStateName } from '@/domain/indian-states'
 import { paiseToRupees, percentToBp } from '@/domain/money'
 import { useAuth } from '@/features/auth/use-auth'
 import { RequirePermission } from '@/features/auth/RequirePermission'
@@ -27,13 +28,14 @@ import { useOrganizationId } from '@/hooks/use-organization-id'
 import { formatCurrency, formatDate } from '@/lib/format'
 
 import { DiscountLimitsCard } from './DiscountLimitsCard'
+import { gstinFeedback, isKnownStateCode } from './gst-identity'
 import { fromFormValues, previewInvoiceNumber, settingsSchema, toFormValues, type SettingsFormInput, type SettingsFormOutput } from './settings-schema'
 import { StaffCard } from './StaffCard'
 import { TaxRatesCard } from './TaxRatesCard'
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 
-function SwitchField({ control, name, label, hint, disabled }: { control: Control<SettingsFormInput, unknown, SettingsFormOutput>; name: 'pricesIncludeTax' | 'roundOffInvoiceTotal' | 'invoiceIncludeFinancialYear' | 'blockCreditWhenOverdue'; label: string; hint?: string; disabled: boolean }) {
+function SwitchField({ control, name, label, hint, disabled }: { control: Control<SettingsFormInput, unknown, SettingsFormOutput>; name: 'retailPricesIncludeTax' | 'wholesalePricesIncludeTax' | 'roundOffInvoiceTotal' | 'invoiceIncludeFinancialYear' | 'blockCreditWhenOverdue'; label: string; hint?: string; disabled: boolean }) {
   return (
     <Controller
       control={control}
@@ -117,6 +119,76 @@ function FinancialYearInfo({ control }: { control: Control<SettingsFormInput, un
   )
 }
 
+type SettingsForm = UseFormReturn<SettingsFormInput, unknown, SettingsFormOutput>
+
+/** State picker from the GST state list; keeps state_code and state_name consistent. */
+function StateSelect({ form, disabled }: { form: SettingsForm; disabled: boolean }) {
+  const code = String(useWatch({ control: form.control, name: 'stateCode' }) ?? '')
+  const error = form.formState.errors.stateCode?.message
+  const unknown = code !== '' && !isKnownStateCode(code)
+  return (
+    <FormField label="State (GST state code)" htmlFor="stateCode" error={error} hint="Decides CGST+SGST (same state) vs IGST (other state)">
+      <NativeSelect
+        id="stateCode"
+        value={code}
+        disabled={disabled}
+        aria-invalid={!!error}
+        onChange={(e) => {
+          const next = e.target.value
+          form.setValue('stateCode', next, { shouldDirty: true, shouldValidate: true })
+          form.setValue('stateName', gstStateName(next) ?? '', { shouldDirty: true })
+        }}
+      >
+        <option value="">— Select state —</option>
+        {unknown && <option value={code}>{code} (not in the GST state list)</option>}
+        {GST_STATES.map((s) => (
+          <option key={s.code} value={s.code}>{stateLabel(s.code)}</option>
+        ))}
+      </NativeSelect>
+    </FormField>
+  )
+}
+
+function GstinField({ form }: { form: SettingsForm }) {
+  const value = String(useWatch({ control: form.control, name: 'gstin' }) ?? '')
+  const error = form.formState.errors.gstin?.message
+  const feedback = gstinFeedback(value)
+  return (
+    <FormField label="GSTIN" htmlFor="gstin" error={error} hint={feedback?.message ?? 'Leave blank if the business is not GST-registered.'}>
+      <Input
+        id="gstin"
+        className="font-mono uppercase"
+        maxLength={15}
+        autoComplete="off"
+        aria-invalid={!!error}
+        {...form.register('gstin', { setValueAs: (v: string) => String(v ?? '').toUpperCase() })}
+      />
+    </FormField>
+  )
+}
+
+function GstSummary({ form }: { form: SettingsForm }) {
+  const [gstin, stateCode] = useWatch({ control: form.control, name: ['gstin', 'stateCode'] })
+  const stateError = form.formState.errors.stateCode?.message
+  return (
+    <div className="grid gap-2 sm:col-span-2">
+      <p className="text-sm">
+        Business state: <strong>{stateLabel(String(stateCode ?? ''))}</strong>{' '}
+        <span className="text-xs text-muted-foreground">(set in Business profile)</span>
+      </p>
+      {stateError && <p className="text-xs text-destructive">{stateError}</p>}
+      {!String(gstin ?? '').trim() && (
+        <Alert>
+          <AlertDescription>
+            No business GSTIN entered: invoices are <strong>not labelled “Tax Invoice”</strong> until the GSTIN is saved here, and bills to
+            GST-registered (B2B) customers are blocked until then.
+          </AlertDescription>
+        </Alert>
+      )}
+    </div>
+  )
+}
+
 function BusinessSettingsForm() {
   const api = useApi()
   const orgId = useOrganizationId()
@@ -179,10 +251,7 @@ function BusinessSettingsForm() {
                 <FormField label="Address line 1" htmlFor="addressLine1" error={err('addressLine1')}><Input id="addressLine1" {...register('addressLine1')} /></FormField>
                 <FormField label="Address line 2" htmlFor="addressLine2" error={err('addressLine2')}><Input id="addressLine2" {...register('addressLine2')} /></FormField>
                 <FormField label="City" htmlFor="city" error={err('city')}><Input id="city" {...register('city')} /></FormField>
-                <FormField label="State" htmlFor="stateName" error={err('stateName')}><Input id="stateName" {...register('stateName')} /></FormField>
-                <FormField label="GST state code" htmlFor="stateCode" error={err('stateCode')} hint="Two digits; decides CGST+SGST vs IGST">
-                  <Input id="stateCode" inputMode="numeric" maxLength={2} {...register('stateCode')} />
-                </FormField>
+                <StateSelect form={form} disabled={!canEdit} />
                 <FormField label="PIN code" htmlFor="pincode" error={err('pincode')}><Input id="pincode" inputMode="numeric" maxLength={6} {...register('pincode')} /></FormField>
                 <FormField label="Phone" htmlFor="phone" error={err('phone')}><Input id="phone" {...register('phone')} /></FormField>
                 <FormField label="Email" htmlFor="email" error={err('email')}><Input id="email" type="email" {...register('email')} /></FormField>
@@ -191,16 +260,36 @@ function BusinessSettingsForm() {
             </TabsContent>
 
             <TabsContent value="gst" className="grid gap-4">
-              <Section disabled={!canEdit} title="GST registration" description="Validated for format and check character only (not verified with the GST portal).">
-                <FormField label="GSTIN" htmlFor="gstin" error={err('gstin')}>
-                  <Input id="gstin" className="uppercase" maxLength={15} {...register('gstin')} />
+              <Section
+                disabled={!canEdit}
+                title="GST registration"
+                description="The GSTIN is checked for format and checksum only. This does NOT verify that it is active on the GST portal."
+              >
+                <GstinField form={form} />
+                <FormField label="PAN" htmlFor="pan" error={err('pan')} hint="Optional. Must equal characters 3–12 of the GSTIN when both are given.">
+                  <Input id="pan" className="font-mono uppercase" maxLength={10} autoComplete="off" {...register('pan', { setValueAs: (v: string) => String(v ?? '').toUpperCase() })} />
                 </FormField>
-                <FormField label="PAN" htmlFor="pan" error={err('pan')}>
-                  <Input id="pan" className="uppercase" maxLength={10} {...register('pan')} />
-                </FormField>
-                <div className="sm:col-span-2">
-                  <SwitchField control={control} name="pricesIncludeTax" label="Prices include GST" hint="If on, product prices are tax-inclusive and GST is back-calculated on invoices." disabled={!canEdit} />
-                </div>
+                <GstSummary form={form} />
+              </Section>
+              <Section
+                disabled={!canEdit}
+                title="Are selling prices GST-inclusive?"
+                description="Set separately for each channel. Applies to new bills only; issued invoices are never recalculated."
+              >
+                <SwitchField
+                  control={control}
+                  name="retailPricesIncludeTax"
+                  label="Retail prices include GST"
+                  hint="On (default): the customer pays the shelf price; the invoice extracts the taxable value and GST from it. Off: GST is added on top of the retail price."
+                  disabled={!canEdit}
+                />
+                <SwitchField
+                  control={control}
+                  name="wholesalePricesIncludeTax"
+                  label="Wholesale prices include GST"
+                  hint="Off (default): GST is added on top of the wholesale price. On: wholesale prices already include GST and the invoice extracts it."
+                  disabled={!canEdit}
+                />
               </Section>
               {saveBar}
             </TabsContent>

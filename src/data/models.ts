@@ -51,7 +51,10 @@ export interface BusinessSettings {
   overdueInterestRatePercent: number
   interestGraceDays: number
   blockCreditWhenOverdue: boolean
-  pricesIncludeTax: boolean
+  /** Retail prices already include GST (customer pays the shelf price). Default true. */
+  retailPricesIncludeTax: boolean
+  /** Wholesale prices include GST. Default false: GST is added on top. */
+  wholesalePricesIncludeTax: boolean
   roundOffInvoiceTotal: boolean
   invoicePrefix: string
   invoiceNumberPadding: number
@@ -66,8 +69,35 @@ export interface BusinessSettings {
 export interface TaxRate {
   id: string
   name: string
+  /** Rate in force today. */
   ratePercent: number
   isActive: boolean
+  /** A scheduled future change, if any. */
+  nextRatePercent: number | null
+  nextEffectiveFrom: string | null
+}
+
+export interface TaxRateVersion {
+  id: number
+  taxRateId: string
+  taxRateName: string
+  ratePercent: number
+  effectiveFrom: string
+  note: string | null
+  createdAt: string
+  createdByName: string | null
+}
+
+export type InvoiceKind = 'b2b' | 'b2c'
+
+export interface ProductTaxChange {
+  id: number
+  productId: string
+  oldHsnCodeId: string | null
+  newHsnCodeId: string | null
+  oldTaxRateId: string | null
+  newTaxRateId: string | null
+  changedAt: string
 }
 
 export interface DiscountLimit {
@@ -234,6 +264,7 @@ export interface Customer {
   name: string
   businessName: string | null
   gstin: string | null
+  pan: string | null
   phone: string | null
   email: string | null
   addressLine1: string | null
@@ -383,6 +414,8 @@ export interface SaleLineDraft {
 
 export interface SaleDraft {
   channel: SaleChannel
+  /** Idempotency key: retrying the same bill returns the original invoice. */
+  clientRequestId: string | null
   customerId: string | null
   customerName: string | null
   placeOfSupplyStateCode: string | null
@@ -448,6 +481,12 @@ export interface InvoiceDetail {
   placeOfSupplyStateCode: string
   supplyType: Enums<'supply_type'>
   pricesIncludeTax: boolean
+  invoiceKind: InvoiceKind
+  sellerGstin: string | null
+  sellerLegalName: string | null
+  customerStateCode: string | null
+  /** e.g. seller_gstin_missing, retail_place_of_supply_differs */
+  taxReviewReasons: string[]
   grossAmount: number
   discountAmount: number
   taxableAmount: number

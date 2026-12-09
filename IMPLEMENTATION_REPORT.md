@@ -1,4 +1,119 @@
-# Implementation report: retail/warehouse inventory, catalogue and transfers
+# Implementation report
+
+Latest phase: **separate Retail and Wholesale POS, GST engine, GST rate management, catalogue/import and inventory screens** (2026-12-09).
+The previous phase (inventory, transfers, catalogue) is kept below.
+
+> **Nothing has been deployed, and no migration has been applied to hosted Supabase.** Six migrations are pending (`npx supabase db push --remote --dry-run` lists 20261210000100 … 20261210000600). Every security test below ran **locally**: PGlite (PostgreSQL in WebAssembly) for the database, and the browser dev preview. None ran against hosted Supabase.
+
+## A. Who did what in this phase
+
+| Area | Built by | Main files |
+|---|---|---|
+| Migration 0015 (GST treatment, rate versions, idempotent billing), GST engine, both POS screens, invoice layouts, invoices list, docs | Lead | `supabase/migrations/20261210000600_dual_pos_gst.sql`, `src/domain/gst-treatment.ts`, `src/domain/indian-states.ts`, `src/features/sales/*` |
+| Sidebar, dashboard, Retail / Warehouse Inventory and Stock Transfers pages | Agent 1 | `src/config/navigation.ts`, `src/features/dashboard/*`, `src/features/inventory/{ChannelInventoryPage,TransfersPage,use-inventory-actions}.tsx` |
+| Settings tax-basis switches, GST rate management with history, business and customer GSTIN/PAN/state validation | Agent 2 | `src/features/settings/{TaxRatesCard,gst-identity,tax-rate-schema}.ts(x)`, `src/features/customers/*` |
+| Price labels with tax basis, per-product GST/HSN warnings, stock-by-location and HSN/GST history on the product page, per-category attributes, new import template and validations | Agent 3 | `src/features/products/*`, `INITIAL_PRODUCT_IMPORT_TEMPLATE.csv`, `PRODUCT_CATALOGUE.md` |
+
+**Integration review:**
+- No edits overlapped between agents.
+- Every import resolves (type-check clean).
+- No screen talks to Supabase directly; everything goes through the API layer.
+- The old combined POS page was replaced by the two screens. Its features carry over: bulk discounts, customer prices, owner override, low-stock markers, pending-verification payments and minimum-price checks.
+- **Fixes I made during integration:** the Stock Transfers route now needs the same permissions as its sidebar item (a cashier could open it by typing the URL). The retail location badge is now emerald, consistent with the rest of the app.
+- **Agent 3 rule breach:** it ran `npx prettier`, which downloaded Prettier into the npm cache (not the project or `package.json`) and reflowed three product files to the repo style. No executable was installed in the project.
+
+## B. Database: migration `20261210000600_dual_pos_gst.sql` (not applied)
+
+**Tax basis**
+- Per-channel tax basis: `retail_prices_include_tax` (default true) and `wholesale_prices_include_tax` (default false). The old `prices_include_tax` is no longer read by billing.
+
+**GST rates**
+- GST rates now have effective-dated versions (`tax_rate_versions`, append-only, audited).
+- `set_tax_rate` needs `settings.manage`, an effective date of today or later, and a reason. Direct edits of the rate value are refused.
+- Billing uses the rate in force on the invoice date.
+- New views: `tax_rate_schedule` and `tax_rate_version_details`.
+- Changes to a product's HSN or GST rate are recorded in `product_tax_history`.
+
+**GSTIN and customer checks**
+- GSTIN checksum in SQL (`app.gstin_is_valid`).
+- New constraints check GSTIN↔state and GSTIN↔PAN for the business and customers, plus the GSTIN checksum for suppliers. They are created `NOT VALID`, so existing rows are not re-checked; only new and changed rows are.
+- `customers.pan` added. A customer's state is filled from the GSTIN when left blank.
+
+**Sales invoices**
+- New columns: `client_request_id` (idempotency, unique per organisation), the seller GSTIN and legal-name snapshot, buyer state, `invoice_kind` (b2b/b2c) and `tax_review_reasons`.
+
+**`create_sales_invoice` v3 rules**
+- A wholesale bill needs a customer.
+- Place of supply: retail uses the shop state, and a different state is flagged for review. Wholesale uses the explicit choice or the customer's state; if neither is known, billing stops.
+- A B2B bill needs a valid buyer GSTIN, the business GSTIN and HSN codes.
+- A replayed request key returns the original invoice.
+- Stock row locking and atomic stock deduction are unchanged.
+
+**Safety for your existing data**
+- Nothing is deleted, and no rates, HSN codes or GSTINs are inserted.
+- Migration 0500 (also unpushed) gained the "Face towels" category and its brand and size links.
+
+## C. Test results (actual runs, 2026-12-09)
+
+| Check | Result |
+|---|---|
+| `npm run type-check` | ✅ 0 errors |
+| `npm run lint` | ✅ 0 problems |
+| `npm test` | ✅ **359 / 359** tests, 29 files |
+| `npm run build` | ✅ built; no preview/PGlite code in `dist` (large-chunk warning only) |
+| Database tests (PGlite, real migrations) | ✅ 63 in `database.test.ts`, incl. 10 new GST tests; a deliberately broken tax basis made 5 tests fail (the tests catch it) |
+| Browser: POS flows (dev preview, headless Edge) | ✅ 25 / 25, three runs. The first run failed 2 checks (the wholesale item was not added in time, right after the dev server reloaded); the next two runs passed 25/25. |
+| Browser: role × page sweep | ✅ 43 / 43, 0 console errors |
+| Hosted Supabase security test | ❌ **not run.** The migrations are not applied and there are no test accounts. |
+
+**New database tests**
+- Retail inclusive at 5/12/18%: the customer pays exactly the price.
+- Wholesale exclusive: the wholesale price plus GST, with CGST/SGST.
+- IGST for another state.
+- Billing stops without a wholesale customer or place of supply.
+- B2B checks: invalid GSTIN checksum, state or PAN mismatch, missing HSN, missing business GSTIN.
+- Retail with another state is flagged for review.
+- The same request key bills once, and stock is deducted once.
+- Configurable per-channel basis.
+- Effective-dated, append-only rate history.
+- Product tax history.
+
+**New unit tests**
+- `gst-calculations.test.ts` (19): inclusive and exclusive at 5/12/18%, CGST/SGST/IGST, rounding reconciliation over many prices, discounts, round-off, missing place of supply, invalid GSTIN, B2B blockers.
+- POS logic (+5): retail and wholesale prices, the tax-basis Ramraj-style example, a wholesale bill without a customer, B2B without HSN, idempotency key format.
+- Settings, customers, products, dashboard and navigation tests from the agents.
+
+**Browser-tested pages**
+- Retail POS: cashier scan and quantity stepper. The bill shows "Customer pays ₹900.00", taxable value ₹857.14 and GST included ₹42.86. It saves, and the invoice is labelled Retail · B2C and not "Tax Invoice" while the business GSTIN is missing.
+- Wholesale POS: manager. A customer is required. 10 × ₹150 gives taxable ₹1,500 and CGST/SGST 2.5% each; place of supply 33 switches to IGST 5%. Total ₹1,575, preview, save, and a B2C wholesale invoice with IGST and "Rate (excl. GST)".
+- `/pos` landing page.
+- Dashboard for each role.
+- Retail Inventory, Warehouse Inventory and Stock Transfers.
+- Settings GST switches and rate management (Agent 2: no backdating, reason required, history).
+- Customers GSTIN, PAN and state.
+- Product list, detail and import preview of the template (Agent 3: 30 rows, 0 errors, 29 drafts).
+
+## D. Still required from the owner / accountant
+
+1. **Business GSTIN, legal name and state** (Settings). Until entered, invoices are titled "Invoice", not "Tax Invoice", and B2B billing is blocked.
+2. **GST rates and HSN codes.** None exist on hosted Supabase. A product without a GST rate cannot be billed, including Ramraj 2 in 1.
+3. **Confirm the defaults:** retail GST-inclusive, wholesale GST-exclusive, invoice total rounded to the rupee.
+4. **29 draft prices** in `INITIAL_PRODUCT_IMPORT_TEMPLATE.csv`, marked DRAFT — OWNER PRICE CONFIRMATION REQUIRED. Ramraj 2 in 1 (₹450 / ₹400) is the only confirmed one and is unchanged.
+5. **Actual opening stock counts** per product and location. Nothing creates stock automatically.
+6. Approval to push the 6 migrations, then `npm run db:types`, then the live RLS check (`npm run test:supabase-rls`) with test logins in `.env.test.local`.
+
+## E. Remaining incomplete features / known issues
+
+- Partial returns (GST credit notes), e-invoice/IRN and e-way bill, GSTR-1 export, and cess: not built. A full invoice can still be cancelled.
+- Purchases (purchase orders and receipts), partial transfer receipt and racks: not built.
+- Dashboard totals are computed in the browser from the latest 500 invoices and up to 1,000 open credit invoices; a busy shop will need a server-side summary.
+- Cashiers have `credit.view` (existing role design), so the cashier dashboard shows total credit outstanding, including wholesale credit. Decide whether cashiers should keep this.
+- Transfers list: Cancel is shown to all transfer staff (the database decides who may actually cancel). The "closed by" name is not shown.
+- `@supabase/server` is still uncommitted in `package.json` (your decision pending).
+
+---
+
+# Previous phase: retail/warehouse inventory, catalogue and transfers
 
 - **Branch:** `overnight/phases-1-8` (commits `df2e955` → `0f99769` plus this report)
 - **Date:** 2026-12-09

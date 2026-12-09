@@ -260,6 +260,8 @@ export type Database = {
           updated_at: string
           updated_by: string | null
           replenishment_day_of_month: number | null
+          retail_prices_include_tax: boolean
+          wholesale_prices_include_tax: boolean
         }
         Insert: {
           organization_id: string
@@ -292,6 +294,8 @@ export type Database = {
           updated_at?: string
           updated_by?: string | null
           replenishment_day_of_month?: number | null
+          retail_prices_include_tax?: boolean
+          wholesale_prices_include_tax?: boolean
         }
         Update: {
           organization_id?: string
@@ -324,6 +328,8 @@ export type Database = {
           updated_at?: string
           updated_by?: string | null
           replenishment_day_of_month?: number | null
+          retail_prices_include_tax?: boolean
+          wholesale_prices_include_tax?: boolean
         }
         Relationships: [
           {
@@ -486,6 +492,7 @@ export type Database = {
           created_by: string | null
           created_at: string
           updated_at: string
+          pan: string | null
         }
         Insert: {
           id?: string
@@ -511,6 +518,7 @@ export type Database = {
           created_by?: string | null
           created_at?: string
           updated_at?: string
+          pan?: string | null
         }
         Update: {
           id?: string
@@ -536,6 +544,7 @@ export type Database = {
           created_by?: string | null
           created_at?: string
           updated_at?: string
+          pan?: string | null
         }
         Relationships: [
           {
@@ -1081,6 +1090,57 @@ export type Database = {
             columns: ["organization_id", "variant_id"]
             isOneToOne: false
             referencedRelation: "product_variants"
+            referencedColumns: ["organization_id", "id"]
+          },
+        ]
+      }
+      product_tax_history: {
+        Row: {
+          id: number
+          organization_id: string
+          product_id: string
+          old_hsn_code_id: string | null
+          new_hsn_code_id: string | null
+          old_tax_rate_id: string | null
+          new_tax_rate_id: string | null
+          changed_by: string | null
+          changed_at: string
+        }
+        Insert: {
+          id?: never
+          organization_id: string
+          product_id: string
+          old_hsn_code_id?: string | null
+          new_hsn_code_id?: string | null
+          old_tax_rate_id?: string | null
+          new_tax_rate_id?: string | null
+          changed_by?: string | null
+          changed_at?: string
+        }
+        Update: {
+          id?: never
+          organization_id?: string
+          product_id?: string
+          old_hsn_code_id?: string | null
+          new_hsn_code_id?: string | null
+          old_tax_rate_id?: string | null
+          new_tax_rate_id?: string | null
+          changed_by?: string | null
+          changed_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "product_tax_history_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "product_tax_history_organization_id_product_id_fkey"
+            columns: ["organization_id", "product_id"]
+            isOneToOne: false
+            referencedRelation: "products"
             referencedColumns: ["organization_id", "id"]
           },
         ]
@@ -1686,6 +1746,12 @@ export type Database = {
           cancelled_at: string | null
           cancelled_by: string | null
           cancel_reason: string | null
+          client_request_id: string | null
+          seller_gstin: string | null
+          seller_legal_name: string | null
+          customer_state_code: string | null
+          invoice_kind: string
+          tax_review_reasons: string[]
         }
         Insert: {
           id?: string
@@ -1723,6 +1789,12 @@ export type Database = {
           cancelled_at?: string | null
           cancelled_by?: string | null
           cancel_reason?: string | null
+          client_request_id?: string | null
+          seller_gstin?: string | null
+          seller_legal_name?: string | null
+          customer_state_code?: string | null
+          invoice_kind?: string
+          tax_review_reasons?: string[]
         }
         Update: {
           id?: string
@@ -1760,6 +1832,12 @@ export type Database = {
           cancelled_at?: string | null
           cancelled_by?: string | null
           cancel_reason?: string | null
+          client_request_id?: string | null
+          seller_gstin?: string | null
+          seller_legal_name?: string | null
+          customer_state_code?: string | null
+          invoice_kind?: string
+          tax_review_reasons?: string[]
         }
         Relationships: [
           {
@@ -2240,6 +2318,54 @@ export type Database = {
           },
         ]
       }
+      tax_rate_versions: {
+        Row: {
+          id: number
+          organization_id: string
+          tax_rate_id: string
+          rate: number
+          effective_from: string
+          note: string | null
+          created_by: string | null
+          created_at: string
+        }
+        Insert: {
+          id?: never
+          organization_id: string
+          tax_rate_id: string
+          rate: number
+          effective_from: string
+          note?: string | null
+          created_by?: string | null
+          created_at?: string
+        }
+        Update: {
+          id?: never
+          organization_id?: string
+          tax_rate_id?: string
+          rate?: number
+          effective_from?: string
+          note?: string | null
+          created_by?: string | null
+          created_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tax_rate_versions_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "tax_rate_versions_organization_id_tax_rate_id_fkey"
+            columns: ["organization_id", "tax_rate_id"]
+            isOneToOne: false
+            referencedRelation: "tax_rates"
+            referencedColumns: ["organization_id", "id"]
+          },
+        ]
+      }
       tax_rates: {
         Row: {
           id: string
@@ -2707,6 +2833,33 @@ export type Database = {
         }
         Relationships: []
       }
+      tax_rate_schedule: {
+        Row: {
+          tax_rate_id: string | null
+          organization_id: string | null
+          name: string | null
+          is_active: boolean | null
+          current_rate: number | null
+          next_rate: number | null
+          next_effective_from: string | null
+        }
+        Relationships: []
+      }
+      tax_rate_version_details: {
+        Row: {
+          id: number | null
+          organization_id: string | null
+          tax_rate_id: string | null
+          tax_rate_name: string | null
+          rate: number | null
+          effective_from: string | null
+          note: string | null
+          created_at: string | null
+          created_by: string | null
+          created_by_name: string | null
+        }
+        Relationships: []
+      }
       variant_catalog: {
         Row: {
           variant_id: string | null
@@ -3018,6 +3171,15 @@ export type Database = {
         Args: {
           p_user_id: string
           p_warehouse_ids: string[]
+        }
+        Returns: undefined
+      }
+      set_tax_rate: {
+        Args: {
+          p_tax_rate_id: string
+          p_rate: number
+          p_effective_from: string
+          p_note: string
         }
         Returns: undefined
       }

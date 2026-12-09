@@ -22,17 +22,21 @@ import { downloadText } from './catalog-export'
 import {
   analyzeImport,
   buildImportPlan,
+  DRAFT_STATUS_TEXT,
   IMPORT_ATTRIBUTES,
-  IMPORT_COLUMNS,
   OPENING_STOCK_NOTE,
+  summarizeAnalysis,
+  TAX_BASIS_NOTE,
+  TEMPLATE_HEADERS,
   type ImportAnalysis,
   type ImportContext,
   type ImportRow,
   type TierPlan,
 } from './catalog-import'
+import { taxBasisText } from './catalog-utils'
 import { parseCsv, toCsv } from './csv'
 import { runImport, type ImportSummary } from './import-runner'
-import { catalogKeys, useAttributes, useBrands, useCategories, useHsnCodes, useInvalidateCatalog, useUnits } from './queries'
+import { catalogKeys, useAttributes, useBrands, useBusinessSettings, useCategories, useHsnCodes, useInvalidateCatalog, useTaxRates, useUnits } from './queries'
 
 const ITEMS_FILTER = { includeInactive: true, limit: 10000 }
 const MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -52,8 +56,10 @@ export function ProductImportPage() {
   const attributes = useAttributes()
   const units = useUnits()
   const hsnCodes = useHsnCodes()
+  const taxRates = useTaxRates()
+  const settings = useBusinessSettings()
   const items = useQuery({ queryKey: catalogKeys.items(ITEMS_FILTER), queryFn: () => api.catalog.listItems(ITEMS_FILTER) })
-  const masters = [categories, brands, attributes, units, hsnCodes, items]
+  const masters = [categories, brands, attributes, units, hsnCodes, taxRates, settings, items]
   const loading = masters.some((q) => q.isLoading)
   const loadError = masters.find((q) => q.error)?.error
 
@@ -63,6 +69,8 @@ export function ProductImportPage() {
     attributes: attributes.data ?? [],
     units: units.data ?? [],
     hsnCodes: hsnCodes.data ?? [],
+    taxRates: taxRates.data ?? [],
+    taxBasis: settings.data,
     existingVariants: items.data ?? [],
     canManageCatalog: can('catalog.manage'),
     canManagePricing: canPricing,
@@ -104,11 +112,8 @@ export function ProductImportPage() {
   })
 
   const rows = analysis?.rows ?? []
-  const validRows = rows.filter((r) => r.errors.length === 0)
-  const errorRows = rows.length - validRows.length
-  const newProducts = new Set(validRows.filter((r) => !r.existingProductId).map((r) => r.values.productCode.toLowerCase())).size
-  const suggestionCount = validRows.reduce((n, r) => n + r.prices.filter((p) => p.action === 'suggest').length, 0)
-  const liveCount = validRows.reduce((n, r) => n + r.prices.filter((p) => p.action === 'live').length, 0)
+  const preview = analysis ? summarizeAnalysis(analysis) : null
+  const basisText = taxBasisText(settings.data)
 
   return (
     <>
@@ -130,7 +135,7 @@ export function ProductImportPage() {
             <CardHeader>
               <CardTitle>1. Choose a CSV file</CardTitle>
               <CardDescription>
-                Columns: {IMPORT_COLUMNS.map((c) => c.header).join(', ')}. Rows with the same Product Code become one product with several variants.
+                Columns: {TEMPLATE_HEADERS.join(', ')}. Rows with the same Product Code become one product with several variants.
               </CardDescription>
             </CardHeader>
             <CardContent className="grid gap-3">
@@ -149,20 +154,33 @@ export function ProductImportPage() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={() => downloadText('product-import-template.csv', '﻿' + toCsv([IMPORT_COLUMNS.map((c) => c.header)]))}
+                  onClick={() => downloadText('product-import-template.csv', '﻿' + toCsv([TEMPLATE_HEADERS]))}
                 >
                   <Download aria-hidden /> Download template
                 </Button>
               </div>
               <ul className="list-disc pl-5 text-xs text-muted-foreground">
-                <li>Price Status must be CONFIRMED or NEEDS_OWNER_CONFIRMATION. NEEDS_OWNER_CONFIRMATION prices are never made live — they go to Price approvals.</li>
+                <li>
+                  Price Status must be CONFIRMED or “{DRAFT_STATUS_TEXT}”. Draft prices are never made live — they go to Price approvals for the owner.
+                </li>
                 <li>
                   {canPricing
                     ? 'CONFIRMED prices become live prices.'
                     : 'You do not have the pricing permission: CONFIRMED prices are also sent to Price approvals, and Purchase Cost is ignored.'}
                 </li>
-                <li>Existing SKUs are matched and kept as they are; only a CONFIRMED price{canPricing ? '' : ' (with the pricing permission)'} changes their live price.</li>
-                <li>Unknown brands and attribute values (sizes, colours, …) are created; unknown categories are errors.</li>
+                <li>
+                  Existing products (Product Code) and variants (SKU) are matched, never duplicated, and their details are kept; only a CONFIRMED price
+                  {canPricing ? '' : ' (with the pricing permission)'} changes a live price.
+                </li>
+                <li>Unknown categories and brands are errors (add them in Catalogue masters first). New attribute values (sizes, colours, …) are created.</li>
+                <li>
+                  GST Rate must match the name of a GST rate configured in Settings → GST, or be left blank (flagged: the product cannot be billed until it is
+                  set). HSN is optional (4, 6 or 8 digits, set up under Catalogue masters → HSN codes). Never guess either — the owner/accountant confirms them.
+                </li>
+                <li>
+                  {TAX_BASIS_NOTE}
+                  {basisText ? ` Current setting: ${basisText}.` : ''}
+                </li>
               </ul>
               <Alert>
                 <Info aria-hidden />
@@ -176,10 +194,7 @@ export function ProductImportPage() {
             <Card>
               <CardHeader>
                 <CardTitle>2. Preview{fileName ? ` — ${fileName}` : ''}</CardTitle>
-                <CardDescription>
-                  {rows.length} row(s): {validRows.length} ready, {errorRows} with errors (skipped). {newProducts} new product(s), {liveCount} live price(s),{' '}
-                  {suggestionCount} price suggestion(s).
-                </CardDescription>
+                <CardDescription>Nothing has been saved yet. Rows with errors are skipped.</CardDescription>
               </CardHeader>
               <CardContent className="grid gap-3">
                 {analysis.fileErrors.map((e) => (
@@ -188,6 +203,14 @@ export function ProductImportPage() {
                     <AlertDescription>{e}</AlertDescription>
                   </Alert>
                 ))}
+                {preview && <PreviewSummary s={preview} />}
+                {analysis.unknownColumns.length > 0 && (
+                  <Alert>
+                    <Info aria-hidden />
+                    <AlertTitle>Ignored column(s)</AlertTitle>
+                    <AlertDescription>{analysis.unknownColumns.join(', ')}</AlertDescription>
+                  </Alert>
+                )}
                 {analysis.hasOpeningQuantities && (
                   <Alert className="border-amber-500/50">
                     <AlertTriangle aria-hidden />
@@ -200,8 +223,8 @@ export function ProductImportPage() {
                   <Button variant="outline" onClick={() => setAnalysis(null)} disabled={run.isPending}>
                     Cancel
                   </Button>
-                  <Button onClick={() => run.mutate(analysis)} disabled={validRows.length === 0 || run.isPending}>
-                    <Upload aria-hidden /> {run.isPending ? 'Importing…' : `Import ${validRows.length} valid row(s)`}
+                  <Button onClick={() => run.mutate(analysis)} disabled={!preview || preview.ready === 0 || run.isPending}>
+                    <Upload aria-hidden /> {run.isPending ? 'Importing…' : `Import ${preview?.ready ?? 0} valid row(s)`}
                   </Button>
                 </div>
               </CardContent>
@@ -215,9 +238,34 @@ export function ProductImportPage() {
   )
 }
 
+function PreviewSummary({ s }: { s: ReturnType<typeof summarizeAnalysis> }) {
+  const stat = (label: string, value: number, tone: 'default' | 'bad' | 'warn' = 'default') => (
+    <div className={`rounded-md border p-2 ${tone === 'bad' && value > 0 ? 'border-destructive/50' : tone === 'warn' && value > 0 ? 'border-amber-500/50' : ''}`}>
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className="text-lg font-semibold tabular-nums">{value}</div>
+    </div>
+  )
+  return (
+    <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-6" aria-label="Import summary">
+      {stat('Rows', s.rows)}
+      {stat('Ready to import', s.ready)}
+      {stat('Rows with errors (skipped)', s.withErrors, 'bad')}
+      {stat('Ready rows with warnings', s.withWarnings, 'warn')}
+      {stat('New products', s.newProducts)}
+      {stat('New variants', s.newVariants)}
+      {stat('Existing variants matched', s.existingMatched)}
+      {stat('Live prices set', s.livePrices)}
+      {stat('Draft rows', s.draftRows, 'warn')}
+      {stat('Price suggestions (not live)', s.draftSuggestions, 'warn')}
+      {stat('Without GST rate', s.missingGstRate, 'warn')}
+      {stat('Without HSN', s.missingHsn, 'warn')}
+    </div>
+  )
+}
+
 function priceText(p: TierPlan | undefined) {
   if (!p) return '—'
-  const label = p.action === 'live' ? 'live' : p.action === 'suggest' ? 'suggestion' : 'unchanged'
+  const label = p.action === 'live' ? 'live' : p.action === 'suggest' ? 'DRAFT → suggestion' : 'unchanged'
   return (
     <>
       <div>{formatCurrency(p.price)}</div>
@@ -234,6 +282,8 @@ function rowStatus(r: ImportRow) {
 }
 
 function PreviewTable({ rows }: { rows: ImportRow[] }) {
+  const showCost = rows.some((r) => r.values.purchaseCost)
+  const showStock = rows.some((r) => r.values.stockLocation || r.values.warehouseOpening || r.values.retailOpening)
   return (
     <div className="max-h-[60vh] overflow-auto rounded-md border">
       <Table>
@@ -247,8 +297,9 @@ function PreviewTable({ rows }: { rows: ImportRow[] }) {
             <TableHead>Attributes</TableHead>
             <TableHead className="text-right">Retail</TableHead>
             <TableHead className="text-right">Wholesale</TableHead>
-            <TableHead className="text-right">Cost</TableHead>
-            <TableHead className="text-right">Opening qty (not posted)</TableHead>
+            <TableHead>GST / HSN</TableHead>
+            {showCost && <TableHead className="text-right">Cost</TableHead>}
+            {showStock && <TableHead>Stock (info only — not created)</TableHead>}
             <TableHead>Messages</TableHead>
           </TableRow>
         </TableHeader>
@@ -263,6 +314,7 @@ function PreviewTable({ rows }: { rows: ImportRow[] }) {
                 <TableCell className="max-w-48 whitespace-normal">
                   <div className="font-medium">{v.productName || '—'}</div>
                   <div className="text-xs text-muted-foreground">{v.productCode}</div>
+                  {v.variantLabel && <div className="text-xs text-muted-foreground">{v.variantLabel}</div>}
                 </TableCell>
                 <TableCell className="font-mono text-xs">{v.sku || '—'}</TableCell>
                 <TableCell className="text-sm">
@@ -272,17 +324,23 @@ function PreviewTable({ rows }: { rows: ImportRow[] }) {
                 <TableCell className="max-w-40 text-xs whitespace-normal">{attrs.length ? attrs.join(' · ') : '—'}</TableCell>
                 <TableCell className="text-right tabular-nums">{priceText(r.prices.find((p) => p.tier === 'retail'))}</TableCell>
                 <TableCell className="text-right tabular-nums">{priceText(r.prices.find((p) => p.tier === 'wholesale'))}</TableCell>
-                <TableCell className="text-right tabular-nums">{r.purchaseCost !== null ? formatCurrency(r.purchaseCost) : v.purchaseCost ? <span className="text-xs text-muted-foreground">ignored</span> : '—'}</TableCell>
-                <TableCell className="text-right text-xs text-muted-foreground tabular-nums">
-                  {v.warehouseOpening || v.retailOpening ? (
-                    <>
-                      <div>WH {v.warehouseOpening || '—'}</div>
-                      <div>Retail {v.retailOpening || '—'}</div>
-                    </>
-                  ) : (
-                    '—'
-                  )}
+                <TableCell className="text-xs whitespace-normal">
+                  <div className={r.missingGstRate ? 'text-amber-700 dark:text-amber-400' : undefined}>{v.gstRate || (r.missingGstRate ? 'GST rate not set' : r.existingProductId ? 'existing rate kept' : 'HSN default rate')}</div>
+                  <div className={r.missingHsn ? 'text-muted-foreground' : undefined}>{v.hsn ? `HSN ${v.hsn}` : 'HSN not set'}</div>
                 </TableCell>
+                {showCost && (
+                  <TableCell className="text-right tabular-nums">
+                    {r.purchaseCost !== null ? formatCurrency(r.purchaseCost) : v.purchaseCost ? <span className="text-xs text-muted-foreground">ignored</span> : '—'}
+                  </TableCell>
+                )}
+                {showStock && (
+                  <TableCell className="text-xs text-muted-foreground">
+                    {v.stockLocation && <div>{v.stockLocation}</div>}
+                    {v.warehouseOpening && <div className="tabular-nums">WH qty {v.warehouseOpening} (not posted)</div>}
+                    {v.retailOpening && <div className="tabular-nums">Retail qty {v.retailOpening} (not posted)</div>}
+                    {!v.stockLocation && !v.warehouseOpening && !v.retailOpening && '—'}
+                  </TableCell>
+                )}
                 <TableCell className="max-w-80 text-xs whitespace-normal">
                   <ul className="grid gap-0.5">
                     {r.errors.map((m) => (
@@ -352,11 +410,7 @@ function SummaryCard({ summary: s }: { summary: ImportSummary }) {
             </AlertDescription>
           </Alert>
         )}
-        {(s.brandsCreated.length > 0 || s.attributesCreated.length > 0) && (
-          <p className="text-sm">
-            Created: {[...s.brandsCreated.map((b) => `brand ${b}`), ...s.attributesCreated].join(', ')}
-          </p>
-        )}
+        {s.attributesCreated.length > 0 && <p className="text-sm">Attribute values created: {s.attributesCreated.join(', ')}</p>}
         {s.failures.length > 0 && (
           <div className="grid gap-1">
             <p className="text-sm font-medium text-destructive">Failed products</p>

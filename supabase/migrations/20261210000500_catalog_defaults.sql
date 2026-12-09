@@ -16,7 +16,7 @@ declare
     array['Handloom', 'Handloom products'], array['Other', 'Other textile products']
   ];
   v_categories constant text[] := array[
-    'Bedsheets', 'Lungi', 'Dhotis', 'Towels', 'Bath towels', 'Hand towels', 'Trousers', 'Vests', 'Briefs',
+    'Bedsheets', 'Lungi', 'Dhotis', 'Towels', 'Bath towels', 'Hand towels', 'Face towels', 'Trousers', 'Vests', 'Briefs',
     'Cotton fabrics', 'Linen fabrics', 'Silk products', 'Handloom products', 'Other textile products'
   ];
   v_brands constant text[] := array['Ramraj', 'Jansons', 'Poomex', 'Uthayam', 'Everyday', 'Uthsav', 'Bamboo', 'RoyalKing'];
@@ -26,6 +26,7 @@ declare
     array['Towels', 'Bamboo'], array['Towels', 'RoyalKing'],
     array['Bath towels', 'Bamboo'], array['Bath towels', 'RoyalKing'],
     array['Hand towels', 'Bamboo'], array['Hand towels', 'RoyalKing'],
+    array['Face towels', 'Bamboo'], array['Face towels', 'RoyalKing'],
     array['Bedsheets', 'Ramraj'], array['Bedsheets', 'Jansons'], array['Bedsheets', 'Poomex']
   ];
   -- [attribute, value, comma-separated categories ('' = all)]
@@ -35,8 +36,8 @@ declare
     array['size', 'XXL', 'Trousers,Vests,Briefs'], array['size', 'XXXL', 'Trousers,Vests,Briefs'],
     array['size', 'Single', 'Bedsheets'], array['size', 'Double', 'Bedsheets'],
     array['size', 'King size', 'Bedsheets'], array['size', 'Queen size', 'Bedsheets'],
-    array['size', 'Bath towel', 'Towels,Bath towels,Hand towels'], array['size', 'Hand towel', 'Towels,Bath towels,Hand towels'],
-    array['size', 'Face towel', 'Towels,Bath towels,Hand towels']
+    array['size', 'Bath towel', 'Towels,Bath towels,Hand towels,Face towels'], array['size', 'Hand towel', 'Towels,Bath towels,Hand towels,Face towels'],
+    array['size', 'Face towel', 'Towels,Bath towels,Hand towels,Face towels']
   ];
   i integer;
   v_av uuid;

@@ -12,12 +12,14 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useApi } from '@/data/api-context'
 import type { Customer } from '@/data/models'
+import { stateLabel } from '@/domain/indian-states'
 import { paiseToRupees, rupeesToPaise } from '@/domain/money'
 import { useAuth } from '@/features/auth/use-auth'
 import { formatCurrency, formatDate } from '@/lib/format'
 
 import { effectiveCustomerTerms, summarizeReceivables, toLedgerRows } from './credit-calc'
 import { CustomerFormDialog } from './CustomerFormDialog'
+import { GstStatusBadge } from './GstStatusBadge'
 import { CUSTOMER_TYPE_LABELS, LEDGER_TYPE_LABELS } from './labels'
 import { PaymentsTable } from './PaymentsTable'
 import { keys, useBusinessSettings, useReceivables } from './queries'
@@ -109,6 +111,7 @@ function CustomerDetail({ customer }: { customer: Customer }) {
             <CardTitle>Profile</CardTitle>
             <CardDescription className="flex flex-wrap gap-1.5">
               <Badge variant={customer.customerType === 'wholesale' ? 'default' : 'secondary'}>{CUSTOMER_TYPE_LABELS[customer.customerType]}</Badge>
+              <GstStatusBadge customer={customer} />
               {!customer.isActive && <Badge variant="outline">Inactive</Badge>}
             </CardDescription>
           </CardHeader>
@@ -116,8 +119,10 @@ function CustomerDetail({ customer }: { customer: Customer }) {
             <dl className="grid grid-cols-2 gap-3">
               <Field label="Phone">{customer.phone}</Field>
               <Field label="Email">{customer.email}</Field>
-              <Field label="GSTIN">{customer.gstin && <span className="font-mono text-xs">{customer.gstin}</span>}</Field>
-              <Field label="GST state code">{customer.stateCode}</Field>
+              <Field label="GSTIN">{customer.gstin ? <span className="font-mono text-xs">{customer.gstin}</span> : 'Not registered'}</Field>
+              <Field label="PAN">{customer.pan && <span className="font-mono text-xs">{customer.pan}</span>}</Field>
+              <Field label="State (place of supply)">{customer.stateCode ? stateLabel(customer.stateCode) : null}</Field>
+              <Field label="Invoices">{customer.gstin ? 'B2B (buyer GSTIN printed)' : 'B2C'}</Field>
               <div className="col-span-2">
                 <Field label="Address">{address}</Field>
               </div>

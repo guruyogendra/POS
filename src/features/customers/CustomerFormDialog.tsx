@@ -1,6 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation } from '@tanstack/react-query'
 import { Lock } from 'lucide-react'
+import type { ChangeEvent } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { toast } from 'sonner'
 
@@ -13,10 +14,13 @@ import { Textarea } from '@/components/ui/textarea'
 import { useApi } from '@/data/api-context'
 import { errorMessage } from '@/data/errors'
 import type { Customer } from '@/data/models'
+import { isValidGstin, stateCodeFromGstin } from '@/domain/gst'
+import { GST_STATES, stateLabel, stateName as gstStateName } from '@/domain/indian-states'
 import { useAuth } from '@/features/auth/use-auth'
+import { gstinFeedback, isKnownStateCode, panFromGstin } from '@/features/settings/gst-identity'
 import { useOrganizationId } from '@/hooks/use-organization-id'
 
-import { customerSchema, customerToForm, formToCustomerInput, type CustomerFormValues } from './customer-schema'
+import { customerSchema, customerToForm, formToCustomerInput, type CustomerFormOutput, type CustomerFormValues } from './customer-schema'
 import { useBusinessSettings, useInvalidateCreditData } from './queries'
 import { NativeSelect } from './shared'
 
@@ -37,7 +41,10 @@ export function CustomerFormDialog({
       <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{customer ? `Edit ${customer.name}` : 'Add customer'}</DialogTitle>
-          <DialogDescription>Customer master details. GST state code decides the place of supply on invoices.</DialogDescription>
+          <DialogDescription>
+            Customer master details. Add a GSTIN only for GST-registered (B2B) customers; without one, invoices are B2C. The state decides the place of
+            supply.
+          </DialogDescription>
         </DialogHeader>
         {/* Keyed so the form resets whenever a different customer is opened. */}
         {open && <CustomerForm key={customer?.id ?? 'new'} customer={customer} onDone={(id) => { onOpenChange(false); onSaved?.(id) }} onCancel={() => onOpenChange(false)} />}
@@ -58,12 +65,35 @@ function CustomerForm({ customer, onDone, onCancel }: { customer: Customer | nul
     register,
     handleSubmit,
     control,
+    setValue,
+    getValues,
     formState: { errors },
-  } = useForm<CustomerFormValues>({ resolver: zodResolver(customerSchema), defaultValues: customerToForm(customer) })
+  } = useForm<CustomerFormValues, unknown, CustomerFormOutput>({ resolver: zodResolver(customerSchema), defaultValues: customerToForm(customer) })
   const creditAllowed = useWatch({ control, name: 'creditAllowed' })
+  const [gstinValue, stateCode] = useWatch({ control, name: ['gstin', 'stateCode'] })
+  const gstinHint = gstinFeedback(gstinValue)
+  const gstinState = isValidGstin(gstinValue) ? stateCodeFromGstin(gstinValue) : null
+  const unknownState = stateCode !== '' && !isKnownStateCode(stateCode)
+
+  const setState = (code: string) => {
+    setValue('stateCode', code, { shouldDirty: true, shouldValidate: true })
+    setValue('stateName', gstStateName(code) ?? '', { shouldDirty: true })
+  }
+
+  const gstinField = register('gstin')
+  const onGstinChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const upper = e.target.value.toUpperCase().replace(/\s+/g, '')
+    e.target.value = upper
+    void gstinField.onChange(e)
+    if (isValidGstin(upper)) {
+      // State and PAN follow the GSTIN: fill them in (and correct a mismatching state).
+      setState(stateCodeFromGstin(upper))
+      if (!getValues('pan')) setValue('pan', panFromGstin(upper), { shouldDirty: true, shouldValidate: true })
+    }
+  }
 
   const save = useMutation({
-    mutationFn: (values: CustomerFormValues) => api.customers.save(orgId, formToCustomerInput(values, customer, canManageCredit)),
+    mutationFn: (values: CustomerFormOutput) => api.customers.save(orgId, formToCustomerInput(values, customer, canManageCredit)),
     onSuccess: async (id) => {
       toast.success(customer ? 'Customer updated' : 'Customer added')
       await invalidate()
@@ -90,8 +120,23 @@ function CustomerForm({ customer, onDone, onCancel }: { customer: Customer | nul
         <FormField label="Business name" htmlFor="businessName" error={errors.businessName?.message}>
           <Input id="businessName" {...register('businessName')} />
         </FormField>
-        <FormField label="GSTIN" htmlFor="gstin" error={errors.gstin?.message} hint="Optional. 15 characters; stored in upper case.">
-          <Input id="gstin" className="uppercase" maxLength={15} aria-invalid={!!errors.gstin} {...register('gstin')} />
+        <FormField
+          label="GSTIN"
+          htmlFor="gstin"
+          error={errors.gstin?.message}
+          hint={gstinHint?.message ?? 'Optional. Leave blank for unregistered customers (B2C invoices).'}
+        >
+          <Input id="gstin" className="font-mono uppercase" maxLength={15} autoComplete="off" aria-invalid={!!errors.gstin} {...gstinField} onChange={onGstinChange} />
+        </FormField>
+        <FormField label="PAN" htmlFor="pan" error={errors.pan?.message} hint="Optional. Must match characters 3–12 of the GSTIN when both are given.">
+          <Input
+            id="pan"
+            className="font-mono uppercase"
+            maxLength={10}
+            autoComplete="off"
+            aria-invalid={!!errors.pan}
+            {...register('pan', { setValueAs: (v: string) => String(v ?? '').toUpperCase() })}
+          />
         </FormField>
         <FormField label="Phone" htmlFor="phone" error={errors.phone?.message}>
           <Input id="phone" type="tel" aria-invalid={!!errors.phone} {...register('phone')} />
@@ -108,16 +153,21 @@ function CustomerForm({ customer, onDone, onCancel }: { customer: Customer | nul
         <FormField label="City" htmlFor="city">
           <Input id="city" {...register('city')} />
         </FormField>
-        <FormField label="State" htmlFor="stateName">
-          <Input id="stateName" {...register('stateName')} />
-        </FormField>
         <FormField
-          label="GST state code"
+          label="State"
           htmlFor="stateCode"
           error={errors.stateCode?.message}
-          hint="2 digits (place of supply). Taken from the GSTIN if left blank."
+          hint={gstinState ? `Set from the GSTIN (${stateLabel(gstinState)})` : 'Place of supply for wholesale bills. Filled from the GSTIN when given.'}
         >
-          <Input id="stateCode" inputMode="numeric" maxLength={2} aria-invalid={!!errors.stateCode} {...register('stateCode')} />
+          <NativeSelect id="stateCode" value={stateCode} aria-invalid={!!errors.stateCode} onChange={(e) => setState(e.target.value)}>
+            <option value="">— Select state —</option>
+            {unknownState && <option value={stateCode}>{stateCode} (not in the GST state list)</option>}
+            {GST_STATES.map((st) => (
+              <option key={st.code} value={st.code}>
+                {stateLabel(st.code)}
+              </option>
+            ))}
+          </NativeSelect>
         </FormField>
         <FormField label="PIN code" htmlFor="pincode" error={errors.pincode?.message}>
           <Input id="pincode" inputMode="numeric" maxLength={6} aria-invalid={!!errors.pincode} {...register('pincode')} />

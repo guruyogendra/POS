@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
 import { APP_NAME, APP_SHORT_NAME } from '@/config/app'
-import { visibleNavItems } from '@/config/navigation'
+import { groupNavItems, visibleNavItems } from '@/config/navigation'
 import { ROLE_LABELS } from '@/domain/permissions'
 import { useAuth } from '@/features/auth/use-auth'
 import { cn } from '@/lib/utils'
@@ -16,24 +16,29 @@ import { PreviewBanner } from './PreviewBanner'
 function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
   const { can } = useAuth()
   return (
-    <nav className="grid gap-1 p-3" aria-label="Main">
-      {visibleNavItems(can).map(({ path, label, icon: Icon, planned }) => (
-        <NavLink
-          key={path}
-          to={path}
-          end={path === '/'}
-          onClick={onNavigate}
-          className={({ isActive }) =>
-            cn(
-              'flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground',
-              isActive && 'bg-sidebar-accent text-sidebar-accent-foreground',
-            )
-          }
-        >
-          <Icon className="size-4" aria-hidden />
-          <span className="flex-1">{label}</span>
-          {planned && <span className="text-[10px] uppercase text-muted-foreground">Soon</span>}
-        </NavLink>
+    <nav className="grid gap-4 p-3" aria-label="Main">
+      {groupNavItems(visibleNavItems(can)).map(({ section, items }) => (
+        <div key={section ?? 'top'} className="grid gap-1" role="group" aria-label={section ?? undefined}>
+          {section && <div className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{section}</div>}
+          {items.map(({ path, label, icon: Icon, planned }) => (
+            <NavLink
+              key={path}
+              to={path}
+              end={path === '/'}
+              onClick={onNavigate}
+              className={({ isActive }) =>
+                cn(
+                  'flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground',
+                  isActive && 'bg-sidebar-accent text-sidebar-accent-foreground',
+                )
+              }
+            >
+              <Icon className="size-4" aria-hidden />
+              <span className="flex-1">{label}</span>
+              {planned && <span className="text-[10px] uppercase text-muted-foreground">Soon</span>}
+            </NavLink>
+          ))}
+        </div>
       ))}
     </nav>
   )

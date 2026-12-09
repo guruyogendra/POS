@@ -124,8 +124,9 @@ describe('ERP API on PGlite (preview seed)', () => {
     expect(roll).toMatchObject({ rollCode: code, originalLength: 100, remainingLength: 100, status: 'available' })
 
     signInAs('cashier')
-    const invoiceId = await api.sales.createInvoice({
-      channel: 'retail',
+    const draft = {
+      channel: 'retail' as const,
+      clientRequestId: 'api-test-bill-0001',
       customerId: null,
       customerName: null,
       placeOfSupplyStateCode: null,
@@ -133,7 +134,9 @@ describe('ERP API on PGlite (preview seed)', () => {
       billDiscount: 0,
       notes: null,
       lines: [{ variantId: roll!.variantId, warehouseId: roll!.warehouseId, rollId: roll!.id, quantity: 12, negotiatedPrice: null, discountPercent: 0, discountAmount: 0 }],
-    })
+    }
+    const invoiceId = await api.sales.createInvoice(draft)
+    expect(await api.sales.createInvoice(draft)).toBe(invoiceId) // a retried bill is not billed twice
     signInAs('warehouse_staff')
     const [after] = await api.inventory.listRolls({ search: code })
     expect(after!.remainingLength).toBe(88)
@@ -145,8 +148,10 @@ describe('ERP API on PGlite (preview seed)', () => {
 
     signInAs('cashier')
     const inv = await api.sales.getInvoice(invoiceId)
-    expect(inv.lines[0]).toMatchObject({ quantity: 12, unitPrice: 900, taxableValue: 10800 })
-    expect(inv.grandTotal).toBe(11340) // 10800 + sample 5%
+    // Retail prices are GST-inclusive: 12 × 900 = 10800 paid; 5% sample rate extracted from it.
+    expect(inv.lines[0]).toMatchObject({ quantity: 12, unitPrice: 900, taxableValue: 10285.71 })
+    expect(inv.grandTotal).toBe(10800)
+    expect(inv).toMatchObject({ pricesIncludeTax: true, invoiceKind: 'b2c' })
     expect(inv.invoiceNumber).toMatch(/^PRV\/\d{2}-\d{2}\/00003$/) // seed created 00001 and 00002
   })
 
@@ -154,7 +159,7 @@ describe('ERP API on PGlite (preview seed)', () => {
     signInAs('accountant')
     const open = await api.sales.listInvoices({ onlyOpenCredit: true })
     expect(open).toHaveLength(1)
-    expect(open[0]!.customerName).toBe('Sample Wholesale Buyer')
+    expect(open[0]!.customerName).toBe('Sample Traders (preview)') // invoices print the business name
     const pending = await api.payments.list({ status: 'pending_verification' })
     expect(pending).toHaveLength(1)
     expect(pending[0]!.amount).toBe(1000)
@@ -173,7 +178,7 @@ describe('ERP API on PGlite (preview seed)', () => {
     signInAs('warehouse_staff')
     expect(await api.customers.list()).toEqual([]) // RLS hides rows
     await expect(
-      api.sales.createInvoice({ channel: 'retail', customerId: null, customerName: null, placeOfSupplyStateCode: null, isCreditSale: false, billDiscount: 0, notes: null, lines: [] }),
+      api.sales.createInvoice({ channel: 'retail', clientRequestId: null, customerId: null, customerName: null, placeOfSupplyStateCode: null, isCreditSale: false, billDiscount: 0, notes: null, lines: [] }),
     ).rejects.toThrow(/sales.create/)
   })
 
