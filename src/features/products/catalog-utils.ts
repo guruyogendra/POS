@@ -8,13 +8,18 @@ export const ALL = '__all__'
 export const toSelectValue = (v: string | null | undefined): string => (v ? v : NONE)
 export const fromSelectValue = (v: string): string => (v === NONE ? '' : v)
 
-export const ATTRIBUTE_KINDS: readonly AttributeKind[] = ['colour', 'width', 'design', 'quality']
+export const ATTRIBUTE_KINDS: readonly AttributeKind[] = ['size', 'colour', 'design', 'fabric', 'width', 'length', 'dimension', 'gsm', 'quality']
 
 export const ATTRIBUTE_LABELS: Record<AttributeKind, string> = {
   colour: 'Colour',
   width: 'Width',
   design: 'Design',
   quality: 'Quality',
+  size: 'Size / type',
+  fabric: 'Fabric',
+  dimension: 'Dimensions',
+  length: 'Length',
+  gsm: 'GSM',
 }
 
 export const TIER_LABELS: Record<PriceTier, string> = { retail: 'Retail', wholesale: 'Wholesale' }

@@ -84,7 +84,12 @@ describe('ERP API on PGlite (preview seed)', () => {
     expect(pieces.every((p) => p.uom === 'piece')).toBe(true)
     const white = all.find((i) => i.sku === 'SMP-COT-WHT')!
     expect(white.retailPrice).toBe(250)
-    expect(white.stockQuantity).toBe(100 + 60 + 120 - 20 - 12)
+    // Cashier sees retail-shop stock only: 100 + 60 − 12 (the godown's 120 − 20 is hidden by RLS).
+    expect(white.stockQuantity).toBe(100 + 60 - 12)
+    signInAs('owner')
+    const ownerView = (await api.catalog.listItems()).find((i) => i.sku === 'SMP-COT-WHT')!
+    expect(ownerView.stockQuantity).toBe(100 + 60 + 120 - 20 - 12)
+    signInAs('cashier')
     expect(typeof white.stockQuantity).toBe('number')
   })
 
@@ -95,7 +100,7 @@ describe('ERP API on PGlite (preview seed)', () => {
       code: 'API-TEST',
       name: 'API Test Product',
       description: null,
-      categoryId: cats.find((c) => c.name === 'Other')!.id,
+      categoryId: cats.find((c) => c.name === 'Other textile products')!.id,
       unitId: units.find((u) => u.kind === 'piece')!.id,
       hsnCodeId: null,
       taxRateId: null,
@@ -113,7 +118,7 @@ describe('ERP API on PGlite (preview seed)', () => {
     signInAs('warehouse_staff')
     const whs = await api.warehouses.list()
     const items = await api.catalog.listItems({ search: 'SMP-LIN' })
-    const code = await api.inventory.receiveRoll({ variantId: items[0]!.variantId, warehouseId: whs[0]!.id, lengthMeters: 100 })
+    const code = await api.inventory.receiveRoll({ variantId: items[0]!.variantId, warehouseId: whs.find((w) => w.code === 'MAIN')!.id, lengthMeters: 100 })
     const [roll] = await api.inventory.listRolls({ search: code })
     expect(roll).toMatchObject({ rollCode: code, originalLength: 100, remainingLength: 100, status: 'available' })
 

@@ -31,6 +31,11 @@ const PLACEHOLDERS: Record<AttributeKind, string> = {
   width: 'e.g. Width 1',
   design: 'e.g. Design 1',
   quality: 'e.g. Grade 1',
+  size: 'e.g. XL or King size',
+  fabric: 'e.g. Cotton',
+  dimension: 'e.g. 90 x 100 in',
+  length: 'e.g. 4 m',
+  gsm: 'e.g. 400 GSM',
 }
 
 const isKind = (v: string): v is AttributeKind => (ATTRIBUTE_KINDS as readonly string[]).includes(v)

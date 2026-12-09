@@ -44,6 +44,11 @@ export const PERMISSIONS = {
   'credit.view': 'View customer ledgers, dues and interest',
   'credit.manage': 'Post interest, adjustments and allocate payments',
   'reports.view': 'View business analytics',
+  'inventory.all_locations': 'See stock at every location',
+  'inventory.retail_locations': 'See and sell retail shop stock (all retail locations)',
+  'transfers.approve': 'Approve or reject stock transfers and make direct transfers',
+  'sales.alternative_source': "Explicitly sell from the other channel's stock (e.g. wholesale from retail)",
+  'costs.view': 'View purchase costs and inventory valuation',
 } as const
 
 export type Permission = keyof typeof PERMISSIONS
@@ -52,7 +57,11 @@ const ALL = Object.keys(PERMISSIONS) as Permission[]
 
 export const ROLE_PERMISSIONS: Record<AppRole, readonly Permission[]> = {
   owner: ALL,
-  manager: ALL.filter((p) => p !== 'users.manage' && p !== 'settings.manage'),
+  // Managers work at the locations assigned to them (staff_location_access).
+  manager: ALL.filter(
+    (p) =>
+      !['users.manage', 'settings.manage', 'sales.alternative_source', 'inventory.all_locations', 'inventory.retail_locations'].includes(p),
+  ),
   cashier: [
     'catalog.view',
     'customers.view',
@@ -60,10 +69,10 @@ export const ROLE_PERMISSIONS: Record<AppRole, readonly Permission[]> = {
     'inventory.view',
     'sales.view',
     'sales.create',
-    'sales.wholesale',
     'sales.negotiate_price',
     'payments.record',
     'credit.view',
+    'inventory.retail_locations',
   ],
   warehouse_staff: [
     'catalog.view',
@@ -86,6 +95,8 @@ export const ROLE_PERMISSIONS: Record<AppRole, readonly Permission[]> = {
     'credit.view',
     'credit.manage',
     'reports.view',
+    'inventory.all_locations',
+    'costs.view',
   ],
 }
 

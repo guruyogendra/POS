@@ -84,7 +84,10 @@ describe('bootstrap and staff', () => {
     )
     expect(settings).toEqual({ default_credit_days: 90, overdue_interest_rate: '18.00', gstin: null })
     const cats = await asUser(U.owner, (tx) => rows<{ name: string }>(tx, 'select name from public.product_categories order by sort_order'))
-    expect(cats.map((c) => c.name)).toEqual(['Linen', 'Cotton', 'Silk', 'Handloom', 'Dhotis', 'Other'])
+    expect(cats.map((c) => c.name)).toEqual([
+      'Bedsheets', 'Lungi', 'Dhotis', 'Towels', 'Bath towels', 'Hand towels', 'Trousers', 'Vests', 'Briefs',
+      'Cotton fabrics', 'Linen fabrics', 'Silk products', 'Handloom products', 'Other textile products',
+    ])
     const taxRates = await asUser(U.owner, (tx) => rows(tx, 'select * from public.tax_rates'))
     expect(taxRates).toEqual([]) // no GST rates are invented
   })
@@ -153,7 +156,7 @@ describe('settings and catalogue', () => {
     await asUser(U.owner, async (tx) => {
       ids.tax = (await one<{ id: string }>(tx, `insert into public.tax_rates (organization_id, name, rate) values ($1, 'TEST RATE A', 5) returning id`, [ids.org])).id
       ids.hsn = (await one<{ id: string }>(tx, `insert into public.hsn_codes (organization_id, code, default_tax_rate_id) values ($1, '1234', $2) returning id`, [ids.org, ids.tax])).id
-      const cat = await one<{ id: string }>(tx, `select id from public.product_categories where name = 'Cotton'`)
+      const cat = await one<{ id: string }>(tx, `select id from public.product_categories where name = 'Cotton fabrics'`)
       const meter = await one<{ id: string }>(tx, `select id from public.units where code = 'meter'`)
       const piece = await one<{ id: string }>(tx, `select id from public.units where code = 'piece'`)
       ids.count = (await one<{ id: string }>(tx, `insert into public.fabric_counts (organization_id, label) values ($1, 'TEST-COUNT') returning id`, [ids.org])).id
@@ -178,8 +181,10 @@ describe('settings and catalogue', () => {
       await tx.query(`select public.set_variant_price($1, 'retail', 1200)`, [ids.pieceItem])
       await tx.query(`select public.set_variant_price($1, 'retail', 260, 200)`, [ids.fabric]) // price change keeps history
 
-      ids.wh1 = (await one<{ id: string }>(tx, `insert into public.warehouses (organization_id, code, name) values ($1, 'WH1', 'Test Warehouse 1') returning id`, [ids.org])).id
+      // WH1 = retail shop, WH2 = wholesale warehouse.
+      ids.wh1 = (await one<{ id: string }>(tx, `insert into public.warehouses (organization_id, code, name, location_type) values ($1, 'WH1', 'Test Retail Shop', 'retail') returning id`, [ids.org])).id
       ids.wh2 = (await one<{ id: string }>(tx, `insert into public.warehouses (organization_id, code, name) values ($1, 'WH2', 'Test Warehouse 2') returning id`, [ids.org])).id
+      await tx.query('select public.set_staff_locations($1, $2::uuid[])', [U.warehouse, `{${ids.wh1},${ids.wh2}}`])
     })
     const history = await asUser(U.owner, (tx) =>
       rows<{ price: string; current: boolean }>(tx,
@@ -353,7 +358,8 @@ describe('sales, payments and credit', () => {
                                  values ($1, 'Test Wholesale Buyer', 'wholesale', '29', true, 100000) returning id`, [ids.org]))
     ).id
 
-    const inv = await asUser(U.cashier, (tx) =>
+    // Cashiers bill retail only; the owner may explicitly sell wholesale from retail-shop stock.
+    const inv = await asUser(U.owner, (tx) =>
       one<{ id: string }>(tx, `select public.create_sales_invoice($1::jsonb) as id`, [
         JSON.stringify({ channel: 'wholesale', customer_id: ids.customer, is_credit_sale: true,
           lines: [{ variant_id: ids.fabric, warehouse_id: ids.wh1, roll_id: ids.roll, quantity: 10 }] }),
@@ -460,8 +466,13 @@ describe('sales, payments and credit', () => {
 })
 
 describe('transfers and adjustments', () => {
-  it('transfers a roll and pieces between warehouses', async () => {
-    await asUser(U.warehouse, (tx) =>
+  it('transfers a roll and pieces between warehouses (direct transfer: approvers only)', async () => {
+    await expectError(
+      asUser(U.warehouse, (tx) =>
+        tx.query(`select public.transfer_stock($1, $2, array[$3]::uuid[], '[]'::jsonb, 'test')`, [ids.wh1, ids.wh2, ids.roll])),
+      /Direct transfers need transfer approval rights/,
+    )
+    await asUser(U.owner, (tx) =>
       tx.query(`select public.transfer_stock($1, $2, array[$3]::uuid[], $4::jsonb, 'test')`, [
         ids.wh1, ids.wh2, ids.roll, JSON.stringify([{ variant_id: ids.pieceItem, quantity: 2 }]),
       ]))
@@ -514,7 +525,7 @@ describe('product save RPC and UI views', () => {
 
   it('creates a product with variants and prices atomically', async () => {
     await asUser(U.owner, async (tx) => {
-      ids.category = (await one<{ id: string }>(tx, `select id from public.product_categories where name = 'Linen'`)).id
+      ids.category = (await one<{ id: string }>(tx, `select id from public.product_categories where name = 'Linen fabrics'`)).id
       ids.meterUnit = (await one<{ id: string }>(tx, `select id from public.units where code = 'meter'`)).id
     })
     ids.saved = (await asUser(U.owner, (tx) => one<{ id: string }>(tx, 'select public.save_product($1::jsonb) as id', [payload()]))).id
@@ -556,8 +567,10 @@ describe('product save RPC and UI views', () => {
   })
 
   it('exposes RLS-filtered detail views', async () => {
-    const rollsForCashier = await asUser(U.cashier, (tx) => rows(tx, 'select * from public.roll_details'))
-    expect(rollsForCashier.length).toBeGreaterThan(0) // cashier has inventory.view
+    const rollsForCashier = await asUser(U.cashier, (tx) => rows<{ location_type: string }>(tx, 'select * from public.roll_details'))
+    expect(rollsForCashier.every((r) => r.location_type === 'retail')).toBe(true) // the test roll is now in warehouse WH2
+    const rollsForOwner = await asUser(U.owner, (tx) => rows(tx, 'select * from public.roll_details'))
+    expect(rollsForOwner.length).toBeGreaterThan(0)
     const rollsForOutsider = await asUser(U.outsider, (tx) => rows(tx, 'select * from public.roll_details'))
     expect(rollsForOutsider).toEqual([])
     const movements = await asUser(U.warehouse, (tx) => rows<{ movement_type: string }>(tx, 'select movement_type from public.stock_movement_details'))
@@ -586,5 +599,231 @@ describe('security hardening (migration 0010)', () => {
     expect(r.affectedRows).toBe(0)
     const limit = await asUser(U.owner, (tx) => one<{ v: string }>(tx, `select max_discount_percent::text as v from public.role_discount_limits where role = 'cashier'`))
     expect(limit.v).toBe('6.00')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Retail vs warehouse inventory, location security and the transfer workflow
+// (PGlite + Supabase shim — NOT hosted Supabase)
+// ---------------------------------------------------------------------------
+describe('retail / warehouse locations and transfers', () => {
+  const MGR = '00000000-0000-4000-8000-000000000006' // created in the product-save tests above
+  const total = async (variantId: string | undefined) => {
+    const r = await one<{ located: string; in_transit: string }>(
+      db,
+      `select (select coalesce(sum(quantity), 0) from public.piece_stock where variant_id = $1)::text as located,
+              (select coalesce(sum(i.quantity), 0) from public.stock_transfer_items i join public.stock_transfers t on t.id = i.transfer_id
+                where t.status = 'dispatched' and i.variant_id = $1)::text as in_transit`,
+      [variantId],
+    )
+    return Number(r.located) + Number(r.in_transit)
+  }
+  const sale = (channel: string, warehouseId: string | undefined, quantity = 1) =>
+    JSON.stringify({ channel, lines: [{ variant_id: ids.pieceItem, warehouse_id: warehouseId, quantity }] })
+
+  it('seeds the requested brands and editable brand/category links', async () => {
+    const brands = await asUser(U.cashier, (tx) => rows<{ name: string }>(tx, 'select name from public.brands order by sort_order'))
+    expect(brands.map((b) => b.name)).toEqual(['Ramraj', 'Jansons', 'Poomex', 'Uthayam', 'Everyday', 'Uthsav', 'Bamboo', 'RoyalKing'])
+    const dhotiBrands = await asUser(U.owner, (tx) =>
+      rows<{ name: string }>(tx, `select b.name from public.brand_categories bc join public.brands b on b.id = bc.brand_id
+                                   join public.product_categories c on c.id = bc.category_id where c.name = 'Dhotis' order by b.name`))
+    expect(dhotiBrands.map((b) => b.name)).toEqual(['Everyday', 'Ramraj', 'Uthayam', 'Uthsav'])
+    const sizes = await asUser(U.owner, (tx) =>
+      rows<{ value: string }>(tx, `select av.value from public.attribute_values av join public.attribute_value_categories s on s.attribute_value_id = av.id
+                                    join public.product_categories c on c.id = s.category_id where c.name = 'Vests' order by av.sort_order`))
+    expect(sizes.map((s) => s.value)).toEqual(['S', 'M', 'L', 'XL', 'XXL', 'XXXL'])
+    await expectError(asUser(U.cashier, (tx) => tx.query(`insert into public.brands (organization_id, name) values ($1, 'X')`, [ids.org])), /row-level security/)
+  })
+
+  it('keeps warehouse stock invisible to cashiers (RLS), including via views and RPCs', async () => {
+    await asUser(U.warehouse, (tx) => tx.query('select public.receive_pieces($1, $2, 50)', [ids.pieceItem, ids.wh2]))
+    const cashierStock = await asUser(U.cashier, (tx) => rows<{ warehouse_id: string }>(tx, 'select warehouse_id from public.piece_stock'))
+    expect(cashierStock.every((r) => r.warehouse_id === ids.wh1)).toBe(true)
+    expect(await asUser(U.cashier, (tx) => rows(tx, 'select * from public.piece_stock where warehouse_id = $1', [ids.wh2]))).toEqual([])
+    expect(await asUser(U.cashier, (tx) => rows(tx, 'select * from public.warehouses where id = $1', [ids.wh2]))).toEqual([])
+    expect(await asUser(U.cashier, (tx) => rows(tx, `select * from public.stock_movements where warehouse_id = $1`, [ids.wh2]))).toEqual([])
+    const locs = await asUser(U.cashier, (tx) => rows<{ code: string }>(tx, 'select code from public.my_locations()'))
+    expect(locs.map((l) => l.code)).toEqual(['WH1'])
+    const vs = await asUser(U.cashier, (tx) =>
+      one<{ warehouse_quantity: number; retail_quantity: number }>(tx, 'select warehouse_quantity::float8 as warehouse_quantity, retail_quantity::float8 as retail_quantity from public.variant_stock where variant_id = $1', [ids.pieceItem]))
+    expect(vs.warehouse_quantity).toBe(0)
+    const ownerVs = await asUser(U.owner, (tx) =>
+      one<{ warehouse_quantity: number }>(tx, 'select warehouse_quantity::float8 as warehouse_quantity from public.variant_stock where variant_id = $1', [ids.pieceItem]))
+    expect(ownerVs.warehouse_quantity).toBeGreaterThanOrEqual(50)
+  })
+
+  it('restricts retail sales to retail stock and wholesale sales to warehouse stock', async () => {
+    await asUser(U.owner, (tx) => tx.query(`select public.set_variant_price($1, 'wholesale', 1000)`, [ids.pieceItem]))
+    await expectError(asUser(U.cashier, (tx) => tx.query('select public.create_sales_invoice($1::jsonb)', [sale('retail', ids.wh2)])), /do not have access|retail sales must use retail shop stock/)
+    await expectError(asUser(U.cashier, (tx) => tx.query('select public.create_sales_invoice($1::jsonb)', [sale('wholesale', ids.wh1)])), /sales.wholesale/)
+    // Manager without an assignment to WH2 cannot sell from it.
+    await expectError(asUser(MGR, (tx) => tx.query('select public.create_sales_invoice($1::jsonb)', [sale('wholesale', ids.wh2)])), /do not have access/)
+    await asUser(U.owner, (tx) => tx.query('select public.set_staff_locations($1, $2::uuid[])', [MGR, `{${ids.wh1},${ids.wh2}}`]))
+    await expectError(asUser(MGR, (tx) => tx.query('select public.create_sales_invoice($1::jsonb)', [sale('wholesale', ids.wh1)])), /wholesale sales must use warehouse stock/)
+    await expectError(asUser(MGR, (tx) => tx.query('select public.create_sales_invoice($1::jsonb)', [sale('retail', ids.wh2)])), /retail sales must use retail shop stock/)
+    const before = await asUser(U.owner, (tx) => one<{ q: number }>(tx, 'select quantity as q from public.piece_stock where variant_id = $1 and warehouse_id = $2', [ids.pieceItem, ids.wh2]))
+    await asUser(MGR, (tx) => tx.query('select public.create_sales_invoice($1::jsonb)', [sale('wholesale', ids.wh2, 5)]))
+    const after = await asUser(U.owner, (tx) => one<{ q: number }>(tx, 'select quantity as q from public.piece_stock where variant_id = $1 and warehouse_id = $2', [ids.pieceItem, ids.wh2]))
+    expect(after.q).toBe(before.q - 5)
+  })
+
+  it('limits warehouse staff to assigned locations', async () => {
+    const wh3 = (await asUser(U.owner, (tx) =>
+      one<{ id: string }>(tx, `insert into public.warehouses (organization_id, code, name) values ($1, 'WH3', 'Test Warehouse 3') returning id`, [ids.org]))).id
+    ids.wh3 = wh3
+    await asUser(U.owner, (tx) => tx.query('select public.receive_pieces($1, $2, 7)', [ids.pieceItem, wh3]))
+    await expectError(asUser(U.warehouse, (tx) => tx.query('select public.receive_pieces($1, $2, 1)', [ids.pieceItem, wh3])), /do not have access/)
+    expect(await asUser(U.warehouse, (tx) => rows(tx, 'select * from public.piece_stock where warehouse_id = $1', [wh3]))).toEqual([])
+    await expectError(asUser(U.owner, (tx) => tx.query('select public.set_staff_locations($1, $2::uuid[])', [U.cashier, `{${wh3}}`])), /Cashiers can only be assigned to retail/)
+    // Owner and accountant see every location; accountant still cannot change stock.
+    expect((await asUser(U.owner, (tx) => rows(tx, 'select * from public.piece_stock where warehouse_id = $1', [wh3]))).length).toBe(1)
+    expect((await asUser(U.accountant, (tx) => rows(tx, 'select * from public.piece_stock where warehouse_id = $1', [wh3]))).length).toBe(1)
+    await expectError(asUser(U.accountant, (tx) => tx.query('select public.receive_pieces($1, $2, 1)', [ids.pieceItem, wh3])), /inventory.receive/)
+  })
+
+  it('runs request → approve → dispatch → receive and preserves total stock', async () => {
+    const totalBefore = await total(ids.pieceItem)
+    const req = () =>
+      asUser(U.warehouse, (tx) =>
+        one<{ id: string }>(tx, `select public.request_stock_transfer($1, $2, $3::jsonb, null, 'Monthly replenishment', 'test-key-0001') as id`, [
+          ids.wh2, ids.wh1, JSON.stringify([{ variant_id: ids.pieceItem, quantity: 20 }]),
+        ]))
+    const t1 = await req()
+    const t2 = await req() // duplicate submission with the same key
+    expect(t2.id).toBe(t1.id)
+    expect((await one<{ n: string }>(db, `select count(*)::text as n from public.stock_transfers where request_key = 'test-key-0001'`)).n).toBe('1')
+
+    await expectError(asUser(U.warehouse, (tx) => tx.query('select public.dispatch_stock_transfer($1)', [t1.id])), /Only approved/)
+    await expectError(asUser(U.warehouse, (tx) => tx.query('select public.approve_stock_transfer($1)', [t1.id])), /transfers.approve/)
+    await expectError(asUser(U.cashier, (tx) => tx.query('select public.approve_stock_transfer($1)', [t1.id])), /transfers.approve/)
+    await asUser(MGR, (tx) => tx.query('select public.approve_stock_transfer($1)', [t1.id]))
+    await expectError(asUser(MGR, (tx) => tx.query('select public.approve_stock_transfer($1)', [t1.id])), /Only requested/)
+    await expectError(asUser(U.cashier, (tx) => tx.query('select public.dispatch_stock_transfer($1)', [t1.id])), /inventory.transfer/)
+
+    const wh2Before = (await one<{ q: number }>(db, 'select quantity as q from public.piece_stock where variant_id = $1 and warehouse_id = $2', [ids.pieceItem, ids.wh2])).q
+    await asUser(U.warehouse, (tx) => tx.query('select public.dispatch_stock_transfer($1)', [t1.id]))
+    await expectError(asUser(U.warehouse, (tx) => tx.query('select public.dispatch_stock_transfer($1)', [t1.id])), /Only approved/)
+    const wh2After = (await one<{ q: number }>(db, 'select quantity as q from public.piece_stock where variant_id = $1 and warehouse_id = $2', [ids.pieceItem, ids.wh2])).q
+    expect(wh2After).toBe(wh2Before - 20)
+    expect(await total(ids.pieceItem)).toBe(totalBefore) // 20 pieces in transit
+
+    const wh1Before = (await one<{ q: number }>(db, 'select quantity as q from public.piece_stock where variant_id = $1 and warehouse_id = $2', [ids.pieceItem, ids.wh1])).q
+    await asUser(U.warehouse, (tx) => tx.query('select public.receive_stock_transfer($1)', [t1.id]))
+    await expectError(asUser(U.warehouse, (tx) => tx.query('select public.receive_stock_transfer($1)', [t1.id])), /Only dispatched/)
+    const wh1After = (await one<{ q: number }>(db, 'select quantity as q from public.piece_stock where variant_id = $1 and warehouse_id = $2', [ids.pieceItem, ids.wh1])).q
+    expect(wh1After).toBe(wh1Before + 20)
+    expect(await total(ids.pieceItem)).toBe(totalBefore)
+
+    const detail = await asUser(U.owner, (tx) =>
+      one<{ status: string; requested_by_name: string; approved_by_name: string; dispatched_by_name: string; received_by_name: string; total_pieces: string }>(
+        tx, 'select status, requested_by_name, approved_by_name, dispatched_by_name, received_by_name, total_pieces::text from public.stock_transfer_details where id = $1', [t1.id]))
+    expect(detail).toMatchObject({ status: 'received', requested_by_name: 'Test Storekeeper', approved_by_name: 'Test Manager', total_pieces: '20.000' })
+    const moves = await one<{ n: string }>(db, `select count(*)::text as n from public.stock_movements where reference_id = $1`, [t1.id])
+    expect(moves.n).toBe('2') // both sides recorded
+  })
+
+  it('refuses to dispatch more than available (no negative stock) and leaves the transfer approved', async () => {
+    const t = await asUser(U.owner, (tx) =>
+      one<{ id: string }>(tx, `select public.request_stock_transfer($1, $2, $3::jsonb) as id`, [ids.wh2, ids.wh1, JSON.stringify([{ variant_id: ids.pieceItem, quantity: 100000 }])]))
+    await asUser(U.owner, (tx) => tx.query('select public.approve_stock_transfer($1)', [t.id]))
+    const before = await total(ids.pieceItem)
+    await expectError(asUser(U.warehouse, (tx) => tx.query('select public.dispatch_stock_transfer($1)', [t.id])), /Insufficient stock to dispatch/)
+    expect(await total(ids.pieceItem)).toBe(before)
+    expect((await one<{ s: string }>(db, 'select status::text as s from public.stock_transfers where id = $1', [t.id])).s).toBe('approved')
+    await asUser(U.owner, (tx) => tx.query(`select public.reject_stock_transfer($1, 'Test: quantity too high')`, [t.id]))
+    await expectError(asUser(U.warehouse, (tx) => tx.query('select public.dispatch_stock_transfer($1)', [t.id])), /Only approved/)
+  })
+
+  it('moves whole rolls through the workflow and blocks a roll in two open transfers', async () => {
+    const rollRow = await asUser(U.warehouse, (tx) => one<{ id: string }>(tx, 'select id from public.receive_roll($1, $2, 40)', [ids.fabric, ids.wh2]))
+    const t = await asUser(U.warehouse, (tx) =>
+      one<{ id: string }>(tx, `select public.request_stock_transfer($1, $2, $3::jsonb) as id`, [ids.wh2, ids.wh1, JSON.stringify([{ variant_id: ids.fabric, roll_id: rollRow.id }])]))
+    await expectError(
+      asUser(U.warehouse, (tx) => tx.query(`select public.request_stock_transfer($1, $2, $3::jsonb)`, [ids.wh2, ids.wh1, JSON.stringify([{ variant_id: ids.fabric, roll_id: rollRow.id }])])),
+      /already part of an open transfer/,
+    )
+    await expectError(
+      asUser(U.warehouse, (tx) => tx.query(`select public.request_stock_transfer($1, $2, $3::jsonb)`, [ids.wh2, ids.wh1, JSON.stringify([{ variant_id: ids.fabric, quantity: 5 }])])),
+      /transferred as whole rolls/,
+    )
+    await asUser(U.owner, (tx) => tx.query('select public.approve_stock_transfer($1)', [t.id]))
+    await asUser(U.warehouse, (tx) => tx.query('select public.dispatch_stock_transfer($1)', [t.id]))
+    const inTransit = await one<{ status: string }>(db, 'select status::text from public.rolls where id = $1', [rollRow.id])
+    expect(inTransit.status).toBe('in_transit')
+    await expectError(
+      asUser(U.cashier, (tx) => tx.query('select public.create_sales_invoice($1::jsonb)', [
+        JSON.stringify({ channel: 'retail', lines: [{ variant_id: ids.fabric, warehouse_id: ids.wh1, roll_id: rollRow.id, quantity: 1 }] }),
+      ])),
+      /cannot be sold|not in the selected warehouse/,
+    )
+    await asUser(U.owner, (tx) => tx.query('select public.receive_stock_transfer($1)', [t.id]))
+    const received = await one<{ status: string; warehouse_id: string; remaining: string }>(db, 'select status::text, warehouse_id, remaining_length::text as remaining from public.rolls where id = $1', [rollRow.id])
+    expect(received).toEqual({ status: 'available', warehouse_id: ids.wh1, remaining: '40.000' })
+  })
+
+  it('tracks low stock per location with reorder levels', async () => {
+    await asUser(U.warehouse, (tx) => tx.query('select public.set_reorder_level($1, $2, 100000)', [ids.pieceItem, ids.wh1]))
+    const forCashier = await asUser(U.cashier, (tx) => rows<{ location_type: string }>(tx, 'select location_type from public.low_stock'))
+    expect(forCashier.map((r) => r.location_type)).toEqual(['retail'])
+    await expectError(asUser(U.cashier, (tx) => tx.query('select public.set_reorder_level($1, $2, 5)', [ids.pieceItem, ids.wh1])), /inventory.adjust/)
+    await asUser(U.warehouse, (tx) => tx.query('select public.set_reorder_level($1, $2, null)', [ids.pieceItem, ids.wh1]))
+  })
+
+  it('keeps size-specific stock per variant', async () => {
+    const size = async (v: string) => (await asUser(U.owner, (tx) => one<{ id: string }>(tx, `select id from public.attribute_values where attribute = 'size' and value = $1`, [v]))).id
+    const [s, m] = [await size('S'), await size('M')]
+    const vestCat = (await asUser(U.owner, (tx) => one<{ id: string }>(tx, `select id from public.product_categories where name = 'Vests'`))).id
+    const brand = (await asUser(U.owner, (tx) => one<{ id: string }>(tx, `select id from public.brands where name = 'Ramraj'`))).id
+    const piece = (await asUser(U.owner, (tx) => one<{ id: string }>(tx, `select id from public.units where code = 'piece'`))).id
+    const pid = (await asUser(U.owner, (tx) =>
+      one<{ id: string }>(tx, 'select public.save_product($1::jsonb) as id', [JSON.stringify({
+        code: 'TVEST', name: 'Test Vest', category_id: vestCat, brand_id: brand, unit_id: piece, tax_rate_id: ids.tax,
+        variants: [{ sku: 'TVEST-S', size_id: s, retail_price: 10, purchase_cost: 6 }, { sku: 'TVEST-M', size_id: m, retail_price: 10 }],
+      })]))).id
+    const variants = await asUser(U.owner, (tx) => rows<{ id: string; sku: string }>(tx, 'select id, sku from public.product_variants where product_id = $1 order by sku', [pid]))
+    await asUser(U.warehouse, async (tx) => {
+      await tx.query('select public.receive_pieces($1, $2, 4)', [variants.find((v) => v.sku === 'TVEST-M')!.id, ids.wh1])
+      await tx.query('select public.receive_pieces($1, $2, 9)', [variants.find((v) => v.sku === 'TVEST-S')!.id, ids.wh1])
+    })
+    const bySize = await asUser(U.owner, (tx) =>
+      rows<{ size: string; q: number; brand_name: string }>(tx, `select size, quantity::float8 as q, brand_name from public.inventory_position where product_id = $1 order by size`, [pid]))
+    expect(bySize).toEqual([{ size: 'M', q: 4, brand_name: 'Ramraj' }, { size: 'S', q: 9, brand_name: 'Ramraj' }])
+    // Purchase cost: owner/accountant only.
+    const cost = await asUser(U.accountant, (tx) => rows<{ unit_cost: number; stock_value: number }>(tx, `select unit_cost::float8, stock_value::float8 from public.inventory_position where product_id = $1 and size = 'S'`, [pid]))
+    expect(cost).toEqual([{ unit_cost: 6, stock_value: 54 }])
+    const cashierCost = await asUser(U.cashier, (tx) => rows<{ unit_cost: number | null }>(tx, `select unit_cost from public.inventory_position where product_id = $1`, [pid]))
+    expect(cashierCost.every((r) => r.unit_cost === null)).toBe(true)
+    expect(await asUser(U.cashier, (tx) => rows(tx, 'select * from public.variant_costs'))).toEqual([])
+  })
+
+  it('keeps suggested prices out of the live catalogue until approved', async () => {
+    await asUser(U.owner, (tx) => tx.query('select public.suggest_prices($1::jsonb)', [JSON.stringify([{ variant_id: ids.pieceItem, tier: 'wholesale', price: 999, source: 'test draft' }])]))
+    const live = await asUser(U.cashier, (tx) => one<{ wholesale_price: number }>(tx, 'select wholesale_price::float8 as wholesale_price from public.variant_catalog where variant_id = $1', [ids.pieceItem]))
+    expect(live.wholesale_price).toBe(1000) // unchanged: the suggestion is not live
+    expect(await asUser(U.cashier, (tx) => rows(tx, 'select * from public.price_suggestions'))).toEqual([])
+    const s = await asUser(U.owner, (tx) => one<{ id: string }>(tx, `select id from public.price_suggestions where status = 'pending'`))
+    await expectError(asUser(U.cashier, (tx) => tx.query('select public.review_price_suggestion($1, true)', [s.id])), /pricing.manage/)
+    await asUser(U.owner, (tx) => tx.query('select public.review_price_suggestion($1, true, 950)', [s.id]))
+    const after = await asUser(U.cashier, (tx) => one<{ wholesale_price: number }>(tx, 'select wholesale_price::float8 as wholesale_price from public.variant_catalog where variant_id = $1', [ids.pieceItem]))
+    expect(after.wholesale_price).toBe(950)
+  })
+
+  it('isolates organizations', async () => {
+    // A second organization created directly (bootstrap allows only one) — test fixture only.
+    const org2 = (await one<{ id: string }>(db, `insert into public.organizations (name) values ('Other Test Org') returning id`)).id
+    const other = '00000000-0000-4000-8000-000000000009'
+    await createAuthUser(db, other, 'other-owner@example.test')
+    await db.query(`insert into public.profiles (id, organization_id, full_name, role) values ($1, $2, 'Other Owner', 'owner')`, [other, org2])
+    const wOther = (await one<{ id: string }>(db, `insert into public.warehouses (organization_id, code, name) values ($1, 'OX', 'Other Warehouse') returning id`, [org2])).id
+    expect(await asUser(other, (tx) => rows(tx, 'select * from public.piece_stock'))).toEqual([])
+    expect(await asUser(other, (tx) => rows(tx, 'select * from public.products'))).toEqual([])
+    expect(await asUser(other, (tx) => rows(tx, 'select * from public.warehouses where id = $1', [ids.wh2]))).toEqual([])
+    expect(await asUser(U.owner, (tx) => rows(tx, 'select * from public.warehouses where id = $1', [wOther]))).toEqual([])
+    await expectError(asUser(other, (tx) => tx.query('select public.receive_pieces($1, $2, 1)', [ids.pieceItem, wOther])), /Variant not found/)
+    await expectError(asUser(U.owner, (tx) => tx.query('select public.receive_pieces($1, $2, 1)', [ids.pieceItem, wOther])), /Warehouse not found/)
+    await expectError(
+      asUser(other, (tx) => tx.query('select public.request_stock_transfer($1, $2, $3::jsonb)', [ids.wh2, ids.wh1, JSON.stringify([{ variant_id: ids.pieceItem, quantity: 1 }])])),
+      /inventory.transfer|not found/,
+    )
   })
 })

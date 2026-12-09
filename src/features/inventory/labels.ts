@@ -5,6 +5,7 @@ export const ROLL_STATUS_LABELS: Record<RollStatus, string> = {
   remnant: 'Remnant',
   depleted: 'Depleted',
   damaged: 'Damaged',
+  in_transit: 'In transit',
 }
 
 export const MOVEMENT_LABELS: Record<StockMovementType, string> = {

@@ -9,7 +9,8 @@ import type { Milli } from './quantity'
  * A roll is "remnant" when its remaining length is above zero but below the
  * business-configured remnant threshold (null threshold = feature disabled).
  */
-export type RollStatus = 'available' | 'remnant' | 'depleted' | 'damaged'
+/** in_transit = dispatched to another location, not yet received (not sellable). */
+export type RollStatus = 'available' | 'remnant' | 'depleted' | 'damaged' | 'in_transit'
 
 export interface RollState {
   id: string

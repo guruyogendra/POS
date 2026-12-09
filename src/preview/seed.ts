@@ -32,7 +32,7 @@ async function id(tx: Q, sql: string, params: unknown[] = []): Promise<string> {
 
 export async function seedPreviewData(db: PGlite): Promise<void> {
   for (const u of PREVIEW_USERS) await db.query('insert into auth.users (id, email) values ($1, $2)', [u.id, u.email])
-  const [owner, , cashier, warehouse] = PREVIEW_USERS
+  const [owner, manager, cashier, warehouse] = PREVIEW_USERS
 
   await asUser(db, owner.id, async (tx) => {
     await tx.query(`select public.bootstrap_organization('Guru Prasad Textiles — DEVELOPMENT PREVIEW', 'Preview Owner')`)
@@ -75,25 +75,30 @@ export async function seedPreviewData(db: PGlite): Promise<void> {
       tx.query('select public.save_product($1::jsonb)', [
         JSON.stringify({ code, name, category_id: category, unit_id: unitId, hsn_code_id: hsn, tax_rate_id: tax, variants }),
       ])
-    await product('SMP-COT', 'Sample Cotton Shirting', await cat('Cotton'), meter, [
+    await product('SMP-COT', 'Sample Cotton Shirting', await cat('Cotton fabrics'), meter, [
       { sku: 'SMP-COT-WHT', fabric_count_id: counts[0], colour_id: white, width_id: wide, design_id: plain, quality_id: standard, retail_price: 250, retail_min_price: 220, wholesale_price: 210, wholesale_min_price: 195 },
       { sku: 'SMP-COT-BLU', fabric_count_id: counts[0], colour_id: blue, width_id: wide, design_id: checks, quality_id: standard, retail_price: 260, retail_min_price: 230, wholesale_price: 220, wholesale_min_price: 200 },
     ])
-    await product('SMP-LIN', 'Sample Linen Suiting', await cat('Linen'), meter, [
+    await product('SMP-LIN', 'Sample Linen Suiting', await cat('Linen fabrics'), meter, [
       { sku: 'SMP-LIN-CRM', fabric_count_id: counts[1], colour_id: cream, width_id: narrow, retail_price: 900, retail_min_price: 820, wholesale_price: 780, wholesale_min_price: 740 },
     ])
-    await product('SMP-SLK', 'Sample Silk Fabric', await cat('Silk'), meter, [
+    await product('SMP-SLK', 'Sample Silk Fabric', await cat('Silk products'), meter, [
       { sku: 'SMP-SLK-CRM', colour_id: cream, retail_price: 1500, wholesale_price: 1300 },
     ])
-    await product('SMP-TWL', 'Sample Handloom Towel', await cat('Handloom'), piece, [
+    await product('SMP-TWL', 'Sample Handloom Towel', await cat('Towels'), piece, [
       { sku: 'SMP-TWL-WHT', colour_id: white, retail_price: 180, wholesale_price: 150 },
     ])
     await product('SMP-DHT', 'Sample Dhoti', await cat('Dhotis'), piece, [
       { sku: 'SMP-DHT-WHT', colour_id: white, retail_price: 450, retail_min_price: 400, wholesale_price: 380 },
     ])
 
-    await tx.query(`insert into public.warehouses (organization_id, code, name, address) values
-      ($1, 'MAIN', 'Sample Main Store', 'Preview only'), ($1, 'GODOWN', 'Sample Godown', 'Preview only')`, [org])
+    // MAIN = retail shop (retail POS stock); GODOWN = wholesale warehouse.
+    await tx.query(`insert into public.warehouses (organization_id, code, name, address, location_type) values
+      ($1, 'MAIN', 'Sample Retail Shop', 'Preview only', 'retail'), ($1, 'GODOWN', 'Sample Godown', 'Preview only', 'warehouse')`, [org])
+    const locations = (await tx.query<{ id: string }>(`select id from public.warehouses order by code`)).rows.map((r) => r.id)
+    for (const u of PREVIEW_USERS.filter((x) => x.role === 'manager' || x.role === 'warehouse_staff')) {
+      await tx.query('select public.set_staff_locations($1, $2::uuid[])', [u.id, `{${locations.join(',')}}`])
+    }
     await tx.query(`insert into public.customers (organization_id, name, customer_type, phone, state_code) values ($1, 'Sample Retail Customer', 'retail', '9000000001', '29')`, [org])
     await tx.query(`insert into public.customers (organization_id, name, business_name, customer_type, phone, state_code, credit_allowed, credit_limit)
                     values ($1, 'Sample Wholesale Buyer', 'Sample Traders (preview)', 'wholesale', '9000000002', '29', true, 200000)`, [org])
@@ -117,13 +122,15 @@ export async function seedPreviewData(db: PGlite): Promise<void> {
     }
     await tx.query('select public.receive_pieces($1, $2, 50)', [await variant('SMP-TWL-WHT'), wh])
     await tx.query('select public.receive_pieces($1, $2, 30)', [await variant('SMP-DHT-WHT'), wh])
+    await tx.query('select public.receive_pieces($1, $2, 200)', [await variant('SMP-TWL-WHT'), godown])
   })
 
-  await asUser(db, cashier.id, async (tx) => {
-    const wh = await id(tx, `select id from public.warehouses where code = 'MAIN'`)
+  // Wholesale credit sale from the warehouse (manager), with a pending UPI receipt.
+  await asUser(db, manager.id, async (tx) => {
+    const godown = await id(tx, `select id from public.warehouses where code = 'GODOWN'`)
     const buyer = await id(tx, `select id from public.customers where name = 'Sample Wholesale Buyer'`)
     const cotton = await id(tx, `select id from public.product_variants where sku = 'SMP-COT-WHT'`)
-    const roll = await id(tx, `select id from public.rolls where variant_id = $1 and warehouse_id = $2 order by original_length desc limit 1`, [cotton, wh])
+    const roll = await id(tx, `select id from public.rolls where variant_id = $1 and warehouse_id = $2 order by original_length desc limit 1`, [cotton, godown])
     const towel = await id(tx, `select id from public.product_variants where sku = 'SMP-TWL-WHT'`)
     const invoice = await id(tx, 'select public.create_sales_invoice($1::jsonb) as id', [
       JSON.stringify({
@@ -131,14 +138,21 @@ export async function seedPreviewData(db: PGlite): Promise<void> {
         customer_id: buyer,
         is_credit_sale: true,
         lines: [
-          { variant_id: cotton, warehouse_id: wh, roll_id: roll, quantity: 20 },
-          { variant_id: towel, warehouse_id: wh, quantity: 10 },
+          { variant_id: cotton, warehouse_id: godown, roll_id: roll, quantity: 20 },
+          { variant_id: towel, warehouse_id: godown, quantity: 10 },
         ],
       }),
     ])
     await tx.query(`select public.record_payment('upi', 1000, $1, $2, 'PREVIEW-UPI-REF')`, [buyer, invoice])
+  })
+
+  // Retail cash sale from the shop (cashier).
+  await asUser(db, cashier.id, async (tx) => {
+    const shop = await id(tx, `select id from public.warehouses where code = 'MAIN'`)
+    const cotton = await id(tx, `select id from public.product_variants where sku = 'SMP-COT-WHT'`)
+    const roll = await id(tx, `select id from public.rolls where variant_id = $1 and warehouse_id = $2 order by original_length desc limit 1`, [cotton, shop])
     await tx.query('select public.create_sales_invoice($1::jsonb)', [
-      JSON.stringify({ channel: 'retail', lines: [{ variant_id: cotton, warehouse_id: wh, roll_id: roll, quantity: 12 }] }),
+      JSON.stringify({ channel: 'retail', lines: [{ variant_id: cotton, warehouse_id: shop, roll_id: roll, quantity: 12 }] }),
     ])
   })
 }

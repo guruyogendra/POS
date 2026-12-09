@@ -98,7 +98,10 @@ export function ProductForm({ productId, defaultValues }: { productId?: string; 
       .map((a) => ({ value: a.id, label: a.value + (a.isActive ? '' : ' (inactive)'), active: a.isActive }))
   const variantOptions: VariantOptions = {
     fabricCounts: (fabricCounts.data ?? []).map((f) => ({ value: f.id, label: f.label + (f.isActive ? '' : ' (inactive)'), active: f.isActive })),
-    attributes: { colour: attrOptions('colour'), width: attrOptions('width'), design: attrOptions('design'), quality: attrOptions('quality') },
+    attributes: {
+      colour: attrOptions('colour'), width: attrOptions('width'), design: attrOptions('design'), quality: attrOptions('quality'),
+      size: attrOptions('size'), fabric: attrOptions('fabric'), dimension: attrOptions('dimension'), length: attrOptions('length'), gsm: attrOptions('gsm'),
+    },
   }
 
   const onHsnChange = (id: string) => {
