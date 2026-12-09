@@ -976,7 +976,7 @@ describe('retail / wholesale GST billing (migration 0015)', () => {
     expect((await stock()).q).toBe(before - 3)
     const count = await asUser(U.owner, (tx) => one<{ n: number }>(tx, `select count(*)::int as n from public.sales_invoices where client_request_id = 'pos-test-req-0001'`))
     expect(count.n).toBe(1)
-    await expectError(bill(MGR, { ...payload, channel: 'wholesale', customer_id: t.b2b29, lines: [line(t.p12!, ids.wh2!)] }), /already used for a retail invoice/)
+    await expectError(bill(MGR, { ...payload, channel: 'wholesale', customer_id: t.b2b29, lines: [line(t.p12!, ids.wh2!)] }), /already been used; start a new bill/)
   })
 
   it('lets the owner configure the tax basis per channel', async () => {
@@ -1115,6 +1115,127 @@ describe('GST configuration is required before billing (no rate is ever assumed)
     } finally {
       const body = '29ABCDE1234F1Z'
       await asUser(U.owner, (tx) => tx.query('update public.business_settings set state_code = $1, gstin = $2', ['29', body + gstinCheckChar(body)]))
+    }
+  })
+})
+
+describe('cashiers cannot infer wholesale financial information (migration 0016, create_sales_invoice v4)', () => {
+  // SYNTHETIC TEST DATA. A random UUID stands for "a customer that does not exist".
+  const MGR = '00000000-0000-4000-8000-000000000006'
+  const MISSING = '0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f'
+  const x: Record<string, string> = {}
+  const failure = async (user: string, payload: Record<string, unknown>) => {
+    try {
+      await asUser(user, (tx) => tx.query('select public.create_sales_invoice($1::jsonb)', [JSON.stringify(payload)]))
+      return null
+    } catch (e) {
+      return { message: (e as Error).message, code: (e as { code?: string }).code }
+    }
+  }
+  const retailLine = (quantity = 1) => [{ variant_id: x.item, warehouse_id: ids.wh1, quantity }]
+
+  beforeAll(async () => {
+    await asUser(U.owner, async (tx) => {
+      const piece = (await one<{ id: string }>(tx, `select id from public.units where code = 'piece'`)).id
+      const cat = (await one<{ id: string }>(tx, `select id from public.product_categories where name = 'Vests'`)).id
+      const p = await one<{ id: string }>(tx, `insert into public.products (organization_id, category_id, code, name, unit_id, hsn_code_id, tax_rate_id)
+                                               values ($1, $2, 'TG-LEAK', 'Test leak item', $3, $4, $5) returning id`, [ids.org, cat, piece, ids.hsn, ids.tax])
+      x.item = (await one<{ id: string }>(tx, `insert into public.product_variants (organization_id, product_id, sku) values ($1, $2, 'TG-LEAK-1') returning id`, [ids.org, p.id])).id
+      await tx.query(`select public.set_variant_price($1, 'retail', 1000)`, [x.item])
+      await tx.query(`select public.set_variant_price($1, 'wholesale', 900)`, [x.item])
+      await tx.query('select public.receive_pieces($1, $2, 100)', [x.item, ids.wh1])
+      await tx.query('select public.receive_pieces($1, $2, 100)', [x.item, ids.wh2])
+      // A RETAIL-type credit customer who also has a WHOLESALE credit invoice (billed by the owner).
+      x.mixed = (await one<{ id: string }>(tx, `insert into public.customers (organization_id, name, customer_type, state_code, credit_allowed, credit_limit)
+                                                 values ($1, 'Test Mixed Buyer', 'retail', '29', true, 5000) returning id`, [ids.org])).id
+      x.wholesaleInv = (await one<{ id: string }>(tx, 'select public.create_sales_invoice($1::jsonb) as id', [JSON.stringify({
+        channel: 'wholesale', customer_id: x.mixed, is_credit_sale: true, lines: [{ variant_id: x.item, warehouse_id: ids.wh2, quantity: 4 }],
+      })])).id // 4 × 900 + 5% = 3780 outstanding, all of it wholesale
+    })
+  })
+
+  it('reports a wholesale customer exactly like a non-existent one, before any credit or GST check', async () => {
+    for (const extra of [{}, { is_credit_sale: true }, { is_credit_sale: true, lines: [{ variant_id: x.item, warehouse_id: ids.wh1, quantity: 99 }] }]) {
+      const real = await failure(U.cashier, { channel: 'retail', customer_id: ids.customer, lines: retailLine(), ...extra })
+      const missing = await failure(U.cashier, { channel: 'retail', customer_id: MISSING, lines: retailLine(), ...extra })
+      expect(real).toEqual({ message: 'Customer not found or inactive', code: 'P0002' })
+      expect(real).toEqual(missing)
+    }
+    // The owner still gets the real, detailed credit-limit error for the same customer.
+    const owner = await failure(U.owner, { channel: 'retail', customer_id: ids.customer, is_credit_sale: true, lines: [{ variant_id: x.item, warehouse_id: ids.wh1, quantity: 99 }] })
+    expect(owner?.message).toMatch(/Credit limit exceeded \(outstanding [\d.]+, this bill [\d.]+, limit [\d.]+\)/)
+  })
+
+  it('never shows outstanding amounts to a cashier, even for a retail customer with wholesale debt', async () => {
+    // Visible retail customer; 3780 outstanding comes from a wholesale invoice the cashier cannot see.
+    expect((await asUser(U.cashier, (tx) => rows(tx, 'select id from public.customers where id = $1', [x.mixed]))).length).toBe(1)
+    expect(await asUser(U.cashier, (tx) => rows(tx, 'select id from public.sales_invoices where id = $1', [x.wholesaleInv]))).toEqual([])
+    const cashier = await failure(U.cashier, { channel: 'retail', customer_id: x.mixed, is_credit_sale: true, lines: retailLine(2) })
+    expect(cashier).toEqual({ message: 'Credit is not available for this customer; ask the owner or accountant', code: 'P0001' })
+    expect(cashier?.message).not.toMatch(/\d/)
+    const owner = await failure(U.owner, { channel: 'retail', customer_id: x.mixed, is_credit_sale: true, lines: retailLine(2) })
+    expect(owner?.message).toBe('Credit limit exceeded (outstanding 3780.00, this bill 2000.00, limit 5000.00)')
+    // A sale within the limit still works for the cashier (retail credit billing preserved).
+    await asUser(U.owner, (tx) => tx.query('update public.customers set credit_limit = 100000 where id = $1', [x.mixed]))
+    const ok = await asUser(U.cashier, (tx) => one<{ id: string }>(tx, 'select public.create_sales_invoice($1::jsonb) as id', [
+      JSON.stringify({ channel: 'retail', customer_id: x.mixed, is_credit_sale: true, lines: retailLine(1) })]))
+    expect(ok.id).toBeTruthy()
+  })
+
+  it('does not reveal overdue wholesale invoices to a cashier', async () => {
+    await db.query(`update public.sales_invoices set due_date = invoice_date - 1 where id = $1`, [x.wholesaleInv]) // test fixture (superuser)
+    await asUser(U.owner, (tx) => tx.query('update public.business_settings set block_credit_when_overdue = true'))
+    try {
+      const cashier = await failure(U.cashier, { channel: 'retail', customer_id: x.mixed, is_credit_sale: true, lines: retailLine(1) })
+      expect(cashier).toEqual({ message: 'Credit is not available for this customer; ask the owner or accountant', code: 'P0001' })
+      const owner = await failure(U.owner, { channel: 'retail', customer_id: x.mixed, is_credit_sale: true, lines: retailLine(1) })
+      expect(owner?.message).toBe('Customer has overdue invoices; credit is blocked')
+    } finally {
+      await asUser(U.owner, (tx) => tx.query('update public.business_settings set block_credit_when_overdue = false'))
+    }
+  })
+
+  it('lets only the creator replay an idempotency key, with a neutral message for anyone else', async () => {
+    await asUser(MGR, (tx) => tx.query('select public.create_sales_invoice($1::jsonb)', [JSON.stringify({
+      channel: 'wholesale', client_request_id: 'mgr-wholesale-key-01', customer_id: ids.customer, lines: [{ variant_id: x.item, warehouse_id: ids.wh2, quantity: 1 }],
+    })]))
+    const stockBefore = await one<{ q: number }>(db, 'select quantity as q from public.piece_stock where variant_id = $1 and warehouse_id = $2', [x.item, ids.wh1])
+    const cashier = await failure(U.cashier, { channel: 'retail', client_request_id: 'mgr-wholesale-key-01', lines: retailLine(1) })
+    expect(cashier).toEqual({ message: 'This bill reference has already been used; start a new bill', code: '22023' })
+    const unused = await failure(U.cashier, { channel: 'retail', client_request_id: 'mgr-wholesale-key-01', customer_id: MISSING, lines: retailLine(1) })
+    expect(unused).toEqual(cashier) // same answer whatever else is sent: no channel, customer or amount
+    const stockAfter = await one<{ q: number }>(db, 'select quantity as q from public.piece_stock where variant_id = $1 and warehouse_id = $2', [x.item, ids.wh1])
+    expect(stockAfter.q).toBe(stockBefore.q)
+    // Same channel, someone else's key: never handed back (it could belong to another user's bill).
+    await asUser(U.owner, (tx) => tx.query('select public.create_sales_invoice($1::jsonb)', [JSON.stringify({
+      channel: 'retail', client_request_id: 'owner-retail-key-01', customer_id: x.mixed, lines: retailLine(1),
+    })]))
+    expect(await failure(U.cashier, { channel: 'retail', client_request_id: 'owner-retail-key-01', lines: retailLine(1) })).toEqual(cashier)
+  })
+
+  it('cannot use the RLS helper functions as an oracle (other rows or other organizations)', async () => {
+    const probe = (user: string, sql: string, id: string | undefined) => asUser(user, (tx) => one<{ r: boolean }>(tx, sql, [id]))
+    expect((await probe(U.cashier, 'select app.invoice_is_retail($1) as r', x.wholesaleInv)).r).toBe(false)
+    expect((await probe(U.cashier, 'select app.invoice_is_retail($1) as r', MISSING)).r).toBe(false)
+    expect((await probe(U.cashier, 'select app.customer_is_retail($1) as r', ids.customer!)).r).toBe(false)
+    expect((await probe(U.cashier, 'select app.customer_is_retail($1) as r', MISSING)).r).toBe(false)
+    const other = '00000000-0000-4000-8000-000000000009' // owner of the second test organization
+    expect((await probe(other, 'select app.customer_is_retail($1) as r', x.mixed)).r).toBe(false)
+    expect((await probe(U.owner, 'select app.customer_is_retail($1) as r', x.mixed)).r).toBe(true)
+  })
+
+  it('keeps record_payment from confirming wholesale invoices or customers to a cashier', async () => {
+    const pay = async (sql: string, params: unknown[]) => {
+      try { await asUser(U.cashier, (tx) => tx.query(sql, params)); return null } catch (e) { return (e as Error).message }
+    }
+    expect(await pay(`select public.record_payment('cash', 1, null, $1)`, [x.wholesaleInv])).toBe(await pay(`select public.record_payment('cash', 1, null, $1)`, [MISSING]))
+    expect(await pay(`select public.record_payment('cash', 1, $1)`, [ids.customer])).toBe(await pay(`select public.record_payment('cash', 1, $1)`, [MISSING]))
+  })
+
+  it('preserves owner, manager and accountant access', async () => {
+    for (const user of [U.owner, MGR, U.accountant]) {
+      const r = await asUser(user, (tx) => rows(tx, 'select id from public.sales_invoices where id = $1', [x.wholesaleInv]))
+      expect(r).toHaveLength(1)
     }
   })
 })

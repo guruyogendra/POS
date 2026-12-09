@@ -2,7 +2,7 @@
 
 **Project:** guru-prasad-textiles-dev (`uuopskkxvygtxievogev`, PostgreSQL 17)
 **Branch:** `overnight/phases-1-8`
-**Reviewed:** 2026-12-10
+**Reviewed:** 2026-12-10, updated after the final security correction (section C2)
 
 > **Status: ready for your approval. Nothing has been pushed or deployed.**
 > `npx supabase db push --remote` has **not** been run, and the frontend has not been deployed.
@@ -17,7 +17,8 @@
 | B. Migration review | ✅ No table/column drops and no business-data deletion. Seven reviewed. Hosted schema matches every object they replace. |
 | C. Cashier financial isolation | ✅ Enforced by RLS and function guards (migration 0016). Tested locally. |
 | D. GST | ✅ Retail inclusive, wholesale exclusive, CGST/SGST/IGST and blocking on missing configuration — tested locally |
-| E. Tests | ✅ type-check, lint and build exit 0; **372 / 372** tests pass. Browser checks pass. **No hosted security test yet.** |
+| C2. No wholesale inference through billing errors / RPCs | ✅ `create_sales_invoice` v4 in migration 0016; 7 regression tests; 3 mutation checks (section C2) |
+| E. Tests | ✅ type-check, lint and build exit 0; **379 / 379** tests pass. Browser checks pass. **No hosted security test yet.** |
 | F. Deployment preparation | ✅ `migration list --remote` and `db push --remote --dry-run` show exactly the 7 expected pending migrations |
 | `@supabase/server` | ✅ Removed. It was not imported anywhere: source, scripts, tests, Edge Functions and config. |
 
@@ -42,7 +43,7 @@
 | 0013 | `…000400_catalog_extensions.sql` | 0011, 0012 | Brands and brand↔category links, category-scoped attributes, new variant dimensions, cost history, customer prices, price suggestions, reorder levels. `save_product` v2, catalogue and stock views. |
 | 0014 | `…000500_catalog_defaults.sql` | 0013 | Requested categories, brands, links and size values. Renames 5 default categories in place. `bootstrap_organization` now applies the same defaults. |
 | 0015 | `…000600_dual_pos_gst.sql` | 0012, 0013 | Per-channel tax basis. Effective-dated GST rate versions with audit. GSTIN checksum and consistency checks. Customer PAN. Invoice snapshot, idempotency and B2B/B2C. `create_sales_invoice` v3. |
-| 0016 | `…000700_wholesale_financial_isolation.sql` | 0015 | `finance.view_wholesale` permission. Cashiers lose `credit.view`. Channel-filtered RLS on invoices, payments, ledger, customers and customer prices. Guards in `record_payment` and on invoice insert. |
+| 0016 | `…000700_wholesale_financial_isolation.sql` | 0015 (replaces its `create_sales_invoice`) | `finance.view_wholesale` permission. Cashiers lose `credit.view`. Channel-filtered RLS on invoices, payments, ledger, customers and customer prices. Guards in `record_payment` and on invoice insert. **`create_sales_invoice` v4** (section C2). Org-scoped helper functions. |
 
 There are no duplicate files and no conflicting definitions. Where a later migration redefines an object, it does so on purpose with `create or replace` (`save_product`, `bootstrap_organization`, `create_sales_invoice`, `record_payment`). Every migration has a unique timestamp.
 
@@ -145,11 +146,59 @@ The UI matches: Credit & Dues is hidden and the route is blocked. There are no d
 - Mutation check: removing the invoice channel filter makes the isolation test fail.
 - Browser: 13 / 13 checks (cashier dashboard, invoices, customers, payments, the Credit & Dues block; owner and accountant see ₹5,985 credit and the wholesale invoice).
 
-**Residual risk (low):**
-- `create_sales_invoice` checks the credit limit before the insert-time guard runs.
-- A cashier who already knew a wholesale customer's internal UUID, and called the API directly with `is_credit_sale`, could see that customer's outstanding amount in the error message.
-- Cashiers cannot list wholesale customers, so they have no way to obtain such a UUID.
-- Closing this fully means adding the check inside `create_sales_invoice`. I left that out so migration 0015 does not depend on a permission created in 0016.
+**The residual risk reported in the first review is now closed — see C2.**
+
+## C2. Final security correction: no inference through billing errors or RPCs
+
+### The issue
+In v3, `create_sales_invoice` (SECURITY DEFINER, so RLS does not apply inside it) loaded the customer, then ran the credit checks. A cashier calling the RPC directly with a wholesale customer's id could:
+- read that customer's outstanding balance in "Credit limit exceeded (outstanding …)";
+- tell a wholesale customer from a non-existent one by the different errors;
+- learn whether that customer had overdue invoices;
+- learn whether an idempotency key belonged to a wholesale invoice ("already used for a wholesale invoice").
+
+### Every RPC a cashier can call, reviewed
+Cashier permissions: `catalog.view`, `customers.view`/`manage` (retail customers only), `inventory.view`, `inventory.retail_locations`, `sales.view`, `sales.create`, `sales.negotiate_price`, `payments.record`.
+
+| RPC | Reachable by cashier | Result |
+|---|---|---|
+| `create_sales_invoice` | yes | **Hardened (v4)** — below |
+| `record_payment` | yes | A wholesale invoice gives the same "Invoice not found" as a missing one, and a wholesale customer the same "Customer not found" (tested), before any other check |
+| `my_permissions`, `my_locations`, `needs_bootstrap`, `bootstrap_organization` | yes | Return only the caller's own permissions and permitted locations. Bootstrap refuses once the organisation exists. No financial data. |
+| `calculate_invoice_interest` | no — `credit.view` checked first | Denied before any read (tested) |
+| `cancel_sales_invoice`, `post_invoice_interest`, `verify_payment`, `reject_payment`, all stock, transfer, catalogue, pricing, staff and tax RPCs | no | The permission check (`app.require_permission`) is the first statement, before any data is read |
+| `confirm_gateway_payment` | no | Service role only |
+| `app.invoice_is_retail`, `app.customer_is_retail` (used by RLS) | Only via SQL. The `app` schema is not exposed by the API: Supabase's default is `public` + `graphql_public`, and hosted has no `pgrst.db_schemas` override on `authenticator`. | Return **true only for the caller's own organisation's retail rows**. They return false for wholesale, missing and other-organisation ids alike, so they cannot be used as an oracle (tested). |
+
+### Exact changes (all inside the not-yet-applied migration 0016; no new file)
+`create_sales_invoice` v4 is identical to v3 except for these spots. The diff was reviewed line by line.
+
+1. `v_fin := app.has_permission('finance.view_wholesale')` is computed once.
+2. **Customer check, before any credit, GSTIN or place-of-supply logic:** `if not found or (customer_type <> 'retail' and not v_fin)` gives the same `P0002 "Customer not found or inactive"` as a missing customer. Wholesale ids and non-existent ids are indistinguishable.
+3. **Credit-limit error:** finance staff see the detailed message with amounts. Everyone else gets `"Credit is not available for this customer; ask the owner or accountant"`, with no numbers. This matters even for retail-type customers, whose outstanding can include wholesale invoices.
+4. **Overdue error:** the same neutral message for non-finance staff.
+5. **Idempotency:** a key returns the existing invoice only to **the user who created it** (and the same channel). Anyone else gets `"This bill reference has already been used; start a new bill"`, with no channel, customer or amount, and no stock change. A retry by the same cashier still returns their own invoice, so no duplicate bill.
+6. The helper functions are scoped to `app.current_org_id()`.
+
+**Unchanged:**
+- GST calculation, tax basis and place-of-supply rules;
+- B2B checks, pricing, discounts and stock locking;
+- the single-transaction behaviour;
+- owner, manager and accountant results, which keep the detailed messages.
+
+### Regression tests (`database.test.ts`, describe "cashiers cannot infer wholesale financial information")
+1. A wholesale customer id and a random id give **identical** error message and code for a cashier, in 3 payload variants (plain, credit sale, credit sale over the limit). The owner still gets the detailed credit message.
+2. A retail customer with ₹3,780 of wholesale debt: the cashier's credit sale fails with the neutral message, **containing no digits**, and cannot see the wholesale invoice. The owner sees "outstanding 3780.00 …". A credit sale within the limit still works for the cashier.
+3. Overdue wholesale invoices are not revealed to the cashier (neutral message); the owner sees "overdue".
+4. Idempotency:
+   - a key belonging to a manager's wholesale bill, or to the owner's retail bill, is never handed back to the cashier;
+   - the response is identical whatever else is sent;
+   - stock is unchanged.
+5. The helper functions return false for wholesale, missing and other-organisation ids.
+6. `record_payment` gives identical answers for wholesale and non-existent invoices and customers.
+7. Owner, manager and accountant still see the wholesale invoice.
+
+**Mutation checks:** each protection was removed in turn (customer check, hidden amounts, creator-only replay), and a test failed each time. The first version of test 4 did **not** catch the replay mutation; it was strengthened until it did.
 
 ## D. GST verification (local)
 
@@ -173,9 +222,9 @@ The UI matches: Credit & Dues is hidden and the route is blocked. There are no d
 |---|---|
 | `npm run type-check` | exit 0 |
 | `npm run lint` | exit 0 |
-| `npm test` | **372 / 372** tests, 30 files |
+| `npm test` | **379 / 379** tests, 30 files |
 | `npm run build` | exit 0; no preview/PGlite code in `dist` |
-| Database tests (PGlite, real migrations) | `database.test.ts` (incl. GST, isolation, missing-config) and `upgrade-path.test.ts` |
+| Database tests (PGlite, real migrations) | `database.test.ts` (incl. GST, isolation, inference regression, missing-config) and `upgrade-path.test.ts` (7 pending migrations on top of the hosted state) |
 | Browser (dev preview, headless Edge) | POS flows 25/25; role × page 43/43; financial isolation 13/13; 0 console errors |
 
 ### Hosted Supabase
@@ -214,6 +263,26 @@ Would push these migrations:
  • 20261210000700_wholesale_financial_isolation.sql
 ```
 
+## Final migration count
+
+**7 pending migrations** (unchanged by the correction, which lives inside 0016):
+
+```
+20261210000100_security_hardening.sql
+20261210000200_inventory_enums.sql
+20261210000300_locations_access_transfers.sql
+20261210000400_catalog_extensions.sql
+20261210000500_catalog_defaults.sql
+20261210000600_dual_pos_gst.sql
+20261210000700_wholesale_financial_isolation.sql
+```
+
+**Ordering:** 0016 must follow 0015, because it replaces 0015's `create_sales_invoice` and uses its columns. The timestamps guarantee this. Inside 0016, the `finance.view_wholesale` permission is created before any policy or function uses it.
+
+**If 0016 failed** (each migration runs in its own transaction): 0015 would stay applied, with the earlier `create_sales_invoice` v3 and cashiers still holding `credit.view`. **Do not use the app with cashiers until all 7 are applied.**
+
+No migration requires a destructive change (see the table in B). Nothing in this correction deletes records or changes product ids or prices.
+
 ## After you approve — exact steps
 
 1. Optional but recommended: check that a recent backup exists in the Supabase dashboard (Database → Backups). These migrations have no automatic rollback.
@@ -229,6 +298,16 @@ Would push these migrations:
 7. Create cashier and warehouse-staff **test** logins and put them in `.env.test.local` (git-ignored). Then run `npm run test:supabase-rls` for the first **hosted** security test.
 
 **Frontend deployment:** not part of this step. The deployed frontend, if any, must not be updated before the migrations are applied, because the new UI calls the new functions.
+
+## Approval checklist (owner)
+
+- [ ] I have read sections B, C and C2. No migration deletes business records or changes product ids/prices.
+- [ ] The 5 default category renames are acceptable (Linen → Linen fabrics, Cotton → Cotton fabrics, Silk → Silk products, Handloom → Handloom products, Other → Other textile products).
+- [ ] Cashiers losing `sales.wholesale` and `credit.view`, and wholesale data hidden from them, is what I want.
+- [ ] Managers keep `finance.view_wholesale` (or tell Claude to remove it before pushing).
+- [ ] A recent backup exists in the Supabase dashboard (Database → Backups).
+- [ ] Nobody is using the app as a cashier while the push runs.
+- [ ] I approve running `npx supabase db push --remote` for exactly the 7 migrations listed above.
 
 ## Decisions still open
 
