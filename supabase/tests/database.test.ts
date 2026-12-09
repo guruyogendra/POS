@@ -64,8 +64,8 @@ describe('schema', () => {
   })
 
   it('does not let anon read anything', async () => {
-    const r = await as(db, 'anon', null, (tx) => rows(tx, 'select * from public.organizations'))
-    expect(r).toEqual([])
+    // Since migration 0010 anon has no table privileges at all (before: RLS returned no rows).
+    await expectError(as(db, 'anon', null, (tx) => rows(tx, 'select * from public.organizations')), /permission denied/)
     await expectError(as(db, 'anon', null, (tx) => tx.query('select public.my_permissions()')), /permission denied/)
   })
 })
@@ -565,5 +565,26 @@ describe('product save RPC and UI views', () => {
     const staff = await asUser(U.owner, (tx) => rows<{ email: string }>(tx, 'select email from public.list_staff()'))
     expect(staff.map((s) => s.email)).toContain('cashier@example.test')
     await expectError(asUser(U.cashier, (tx) => tx.query('select * from public.list_staff()')), /users.view/)
+  })
+})
+
+describe('security hardening (migration 0010)', () => {
+  it('removes all table privileges from anon', async () => {
+    const r = await rows<{ relname: string }>(
+      db,
+      `select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+        where n.nspname = 'public' and c.relkind in ('r', 'v')
+          and (has_table_privilege('anon', c.oid, 'SELECT') or has_table_privilege('anon', c.oid, 'INSERT')
+               or has_table_privilege('anon', c.oid, 'UPDATE') or has_table_privilege('anon', c.oid, 'DELETE'))`,
+    )
+    expect(r).toEqual([])
+  })
+
+  it('keeps discount-limit and bulk-rule management working for permitted roles only', async () => {
+    await asUser(U.owner, (tx) => tx.query(`update public.role_discount_limits set max_discount_percent = 6 where role = 'cashier'`))
+    const r = await asUser(U.cashier, (tx) => tx.query(`update public.role_discount_limits set max_discount_percent = 50 where role = 'cashier'`))
+    expect(r.affectedRows).toBe(0)
+    const limit = await asUser(U.owner, (tx) => one<{ v: string }>(tx, `select max_discount_percent::text as v from public.role_discount_limits where role = 'cashier'`))
+    expect(limit.v).toBe('6.00')
   })
 })

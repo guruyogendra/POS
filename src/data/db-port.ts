@@ -21,7 +21,12 @@ export type UpdateOf<T extends TableName> = Schema['Tables'][T]['Update']
 export type FnName = keyof Schema['Functions']
 export type FnArgs<F extends FnName> = Schema['Functions'][F]['Args']
 export type FnReturns<F extends FnName> = Schema['Functions'][F]['Returns']
-export type RpcArgs<F extends FnName> = [FnArgs<F>] extends [never] ? [] : [FnArgs<F>]
+/** No-argument functions are typed `never` (interim generator) or `Record<PropertyKey, never>` (official CLI). */
+export type RpcArgs<F extends FnName> = [FnArgs<F>] extends [never]
+  ? []
+  : FnArgs<F> extends Record<PropertyKey, never>
+    ? [args?: FnArgs<F>]
+    : [FnArgs<F>]
 
 export type FilterOp = 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'ilike' | 'in' | 'is'
 
