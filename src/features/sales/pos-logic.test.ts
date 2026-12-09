@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { CatalogItem } from '@/data/models'
 
-import { applicableBulkRule, evaluateCart, toSaleDraft, type CartLine, type PosContext } from './pos-logic'
+import { allowedLocationTypes, applicableBulkRule, channelStock, evaluateCart, toSaleDraft, type CartLine, type PosContext } from './pos-logic'
 
 // Synthetic catalogue items and a test GST rate input — not real data.
 const fabric: CatalogItem = {
@@ -92,6 +92,21 @@ describe('POS cart evaluation', () => {
     expect(manual.invoice?.totals.discountPaise).toBe(12_500)
     const draft = toSaleDraft([line(fabric, { quantity: '50' })], ctx, { customerId: null, customerName: null }, false, '', auto)
     expect(draft.lines[0]?.discountPercent).toBe(3)
+  })
+
+  it('selects stock locations and stock figures by channel', () => {
+    expect(allowedLocationTypes('retail', false)).toEqual(['retail'])
+    expect(allowedLocationTypes('wholesale', false)).toEqual(['warehouse'])
+    expect(allowedLocationTypes('wholesale', true)).toEqual(['retail', 'warehouse'])
+    const item = { ...towel, stockQuantity: 30, retailQuantity: 10, warehouseQuantity: 20 }
+    expect(channelStock(item, 'retail', false)).toBe(10)
+    expect(channelStock(item, 'wholesale', false)).toBe(20)
+    expect(channelStock(item, 'wholesale', true)).toBe(30)
+  })
+
+  it('uses the retail or wholesale list price by channel', () => {
+    expect(evaluateCart([line(fabric)], ctx).lines[0]?.unitPrice).toBe(250)
+    expect(evaluateCart([line(fabric)], { ...ctx, channel: 'wholesale' }).lines[0]?.unitPrice).toBe(210)
   })
 
   it('requires a seller state code and at least one line', () => {

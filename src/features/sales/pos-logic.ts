@@ -4,7 +4,7 @@
  * The server remains authoritative: it re-reads prices and re-computes all
  * amounts; this module only previews and validates.
  */
-import type { BulkDiscountRuleModel, CatalogItem, SaleDraft, SaleChannel } from '@/data/models'
+import type { BulkDiscountRuleModel, CatalogItem, LocationType, SaleDraft, SaleChannel } from '@/data/models'
 import { DomainError } from '@/domain/errors'
 import { determineSupplyType, type SupplyType } from '@/domain/gst'
 import { computeInvoice, type InvoiceLineInput, type InvoiceResult } from '@/domain/invoice'
@@ -14,6 +14,22 @@ import { fromMilli, MILLI, parseQuantity } from '@/domain/quantity'
 
 export function priceFor(item: CatalogItem, channel: SaleChannel): number | null {
   return channel === 'retail' ? item.retailPrice : item.wholesalePrice
+}
+
+/**
+ * Stock locations a sale may draw from. Retail sales use retail-shop stock and
+ * wholesale sales use warehouse stock; only an owner override (permission
+ * sales.alternative_source, also enforced in the database) allows the other channel.
+ */
+export function allowedLocationTypes(channel: SaleChannel, ownerOverride: boolean): LocationType[] {
+  if (ownerOverride) return ['retail', 'warehouse']
+  return channel === 'retail' ? ['retail'] : ['warehouse']
+}
+
+/** Stock figure to show for a channel (values are already limited to the user's permitted locations). */
+export function channelStock(item: CatalogItem, channel: SaleChannel, ownerOverride: boolean): number {
+  if (ownerOverride) return item.stockQuantity
+  return channel === 'retail' ? item.retailQuantity : item.warehouseQuantity
 }
 
 export interface CartLine {
@@ -31,6 +47,8 @@ export interface CartLine {
   warehouseId: string | null
   /** Available stock at the chosen source: roll remaining meters or warehouse pieces. */
   available: number | null
+  /** The negotiated price was pre-filled from the customer's agreed price list. */
+  customerPriceApplied?: boolean
 }
 
 export interface PosContext {

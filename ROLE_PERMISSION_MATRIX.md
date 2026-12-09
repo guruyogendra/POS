@@ -1,0 +1,69 @@
+# Role & permission matrix
+
+Source of truth: the `role_permissions` table (migrations 0002 and 0012) mirrored in
+`src/domain/permissions.ts`. A database test fails if the two ever differ. **Every rule below is enforced in
+PostgreSQL** (RLS policies, `SECURITY DEFINER` functions and triggers). Hiding a menu item in the UI is only
+for convenience.
+
+## Location access (who can see and change which stock)
+
+| Role | Locations | How |
+| --- | --- | --- |
+| Owner | All warehouses + retail shop | `inventory.all_locations` |
+| Manager | Only locations the owner assigns | `staff_location_access` (Settings → Staff & roles → Locations) |
+| Warehouse staff | Only assigned locations | `staff_location_access` |
+| Cashier | All **retail** locations, never warehouses | `inventory.retail_locations`. Assigning a cashier to a warehouse is rejected, and existing assignments to warehouse-type locations are ignored |
+| Accountant | All locations, **read-only** (for valuation and reports) | `inventory.all_locations`, without any stock-changing permission |
+
+Enforcement points:
+- **Reads:** RLS on `rolls`, `piece_stock`, `stock_movements`, `stock_transfers`, `stock_transfer_items`,
+  `stock_reorder_levels`, `warehouses` and `warehouse_locations` uses `app.can_access_location(warehouse_id)`. Every
+  view (`variant_stock`, `inventory_position`, `low_stock`, `roll_details`, …) is `security_invoker`, so the same filter applies.
+- **Writes:** a trigger on the immutable movement journal (`stock_movements`) rejects any stock change at a
+  location the caller can't access. That covers receiving, damage, adjustments, transfers, sales and cancellations.
+- **Sales channel:** a trigger on `sales_invoice_lines` blocks retail sales from warehouse stock and
+  wholesale sales from retail stock, unless the caller has `sales.alternative_source` (owner only).
+
+## Permission matrix
+
+| Permission | Owner | Manager | Cashier | Warehouse staff | Accountant |
+| --- | :-: | :-: | :-: | :-: | :-: |
+| settings.view | ✔ | ✔ | | | ✔ |
+| settings.manage | ✔ | | | | |
+| users.view | ✔ | ✔ | | | |
+| users.manage (staff, roles, **location assignments**) | ✔ | | | | |
+| catalog.view | ✔ | ✔ | ✔ | ✔ | ✔ |
+| catalog.manage (products, brands, attributes, import) | ✔ | ✔ | | | |
+| pricing.manage (prices, approve suggestions, customer prices, costs) | ✔ | ✔ | | | |
+| costs.view (purchase cost, valuation) | ✔ | ✔ | | | ✔ |
+| customers.view / customers.manage | ✔ / ✔ | ✔ / ✔ | ✔ / ✔ | | ✔ / – |
+| suppliers.view / suppliers.manage | ✔ / ✔ | ✔ / ✔ | | ✔ / – | ✔ / ✔ |
+| warehouses.manage (create locations, set type) | ✔ | ✔ | | | |
+| inventory.view | ✔ | ✔ | ✔ (retail only) | ✔ (assigned) | ✔ (read-only) |
+| inventory.receive | ✔ | ✔ | | ✔ | |
+| inventory.adjust (damage, counts, reorder levels) | ✔ | ✔ | | ✔ | |
+| inventory.transfer (request, dispatch, receive) | ✔ | ✔ | | ✔ | |
+| **transfers.approve** (approve/reject, direct transfer) | ✔ | ✔ | | | |
+| inventory.all_locations | ✔ | | | | ✔ |
+| inventory.retail_locations | ✔ | | ✔ | | |
+| sales.view / sales.create | ✔ / ✔ | ✔ / ✔ | ✔ / ✔ | | ✔ / – |
+| sales.wholesale | ✔ | ✔ | **–** (removed: retail bills only) | | |
+| sales.negotiate_price | ✔ | ✔ | ✔ | | |
+| sales.approve_below_minimum | ✔ | ✔ | | | |
+| **sales.alternative_source** (sell from the other channel's stock) | ✔ | | | | |
+| sales.cancel | ✔ | ✔ | | | |
+| payments.record | ✔ | ✔ | ✔ | | ✔ |
+| payments.verify | ✔ | ✔ | | | ✔ |
+| credit.view / credit.manage | ✔ / ✔ | ✔ / ✔ | ✔ / – | | ✔ / ✔ |
+| reports.view | ✔ | ✔ | | | ✔ |
+
+## Typical duties
+
+| Task | Who |
+| --- | --- |
+| Retail bill at the shop | Cashier (retail stock only) |
+| Wholesale order from the warehouse | Owner, or a Manager assigned to that warehouse |
+| Receive goods into a warehouse | Warehouse staff / Manager (assigned), Owner |
+| Monthly replenishment | Request: Warehouse staff, Manager or Owner → Approve: Manager (with access to both locations) or Owner → Dispatch: Warehouse staff at the source → Receive: staff with access to the retail shop (Manager / Owner) |
+| Approve suggested prices | Owner / Manager (`pricing.manage`) |
+| Inventory valuation | Owner, Manager, Accountant (`costs.view`) |

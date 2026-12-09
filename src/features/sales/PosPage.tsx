@@ -24,7 +24,7 @@ import { cn } from '@/lib/utils'
 
 import { InvoiceDocument } from './InvoiceDocument'
 import { CartLineEditor, CustomerPicker, ProductSearch } from './PosComponents'
-import { evaluateCart, toSaleDraft, type CartLine, type PosContext } from './pos-logic'
+import { allowedLocationTypes, evaluateCart, toSaleDraft, type CartLine, type PosContext } from './pos-logic'
 import { previewToInvoiceDetail } from './pos-preview'
 
 type Tender = PaymentMethod | 'credit'
@@ -57,10 +57,24 @@ export function PosPage() {
   const [paymentRef, setPaymentRef] = useState('')
   const [notes, setNotes] = useState('')
   const [previewOpen, setPreviewOpen] = useState(false)
+  /** Owner-only: explicitly sell from the other channel's stock (also enforced in the database). */
+  const [ownerOverride, setOwnerOverride] = useState(false)
+  const allowedTypes = allowedLocationTypes(channel, ownerOverride)
 
   const settings = useQuery({ queryKey: ['settings'], queryFn: () => api.settings.get() })
   const bulkRules = useQuery({ queryKey: ['catalog', 'bulk-rules'], queryFn: () => api.catalog.listBulkRules() })
   const limits = useQuery({ queryKey: ['settings', 'discount-limits'], queryFn: () => api.settings.listDiscountLimits() })
+  const lowStock = useQuery({ queryKey: ['inventory', 'low-stock', 'pos'], queryFn: () => api.reorder.lowStock(), enabled: can('inventory.view') })
+  const lowStockVariantIds = useMemo(
+    () => new Set((lowStock.data ?? []).filter((r) => allowedTypes.includes(r.locationType)).map((r) => r.variantId)),
+    [lowStock.data, allowedTypes],
+  )
+  const customerPrices = useQuery({
+    queryKey: ['customers', 'prices', customer?.id],
+    queryFn: () => api.customerPrices.list({ customerId: customer!.id }),
+    enabled: Boolean(customer) && can('customers.view'),
+  })
+  const customerPriceOf = (variantId: string) => customerPrices.data?.find((p) => p.variantId === variantId)?.price ?? null
 
   const effectivePos = placeOfSupply.trim() || customer?.stateCode || settings.data?.stateCode || null
   const ctx: PosContext = useMemo(
@@ -83,13 +97,15 @@ export function PosPage() {
   const grandTotal = invoice ? paiseToRupees(invoice.totals.grandTotalPaise) : 0
 
   const addItem = useCallback((item: CatalogItem) => {
+    const agreed = can('sales.negotiate_price') ? customerPrices.data?.find((p) => p.variantId === item.variantId)?.price : undefined
     setLines((prev) => [
       ...prev,
       {
         key: `l${++keySeq}`,
         item,
         quantity: '1',
-        negotiatedPrice: '',
+        negotiatedPrice: agreed === undefined ? '' : String(agreed),
+        customerPriceApplied: agreed !== undefined,
         discountPercent: '',
         discountAmount: '',
         discountTouched: false,
@@ -99,7 +115,30 @@ export function PosPage() {
         available: null,
       },
     ])
-  }, [])
+  }, [can, customerPrices.data])
+
+  /** Stock sources differ per channel: clear selected rolls/locations when the channel or override changes. */
+  const switchSources = (nextChannel: SaleChannel, nextOverride: boolean) => {
+    setChannel(nextChannel)
+    setOwnerOverride(nextOverride)
+    setLines((prev) => prev.map((l) => ({ ...l, rollId: null, rollCode: null, warehouseId: null, available: null })))
+  }
+
+  /** Apply (or remove) customer-specific prices when the customer changes. */
+  const selectCustomer = (c: Customer | null) => {
+    setCustomer(c)
+    if (!c) setLines((prev) => prev.map((l) => (l.customerPriceApplied ? { ...l, negotiatedPrice: '', customerPriceApplied: false } : l)))
+  }
+  const applyCustomerPrices = () => {
+    if (!can('sales.negotiate_price')) return
+    setLines((prev) =>
+      prev.map((l) => {
+        if (l.negotiatedPrice && !l.customerPriceApplied) return l
+        const p = customerPriceOf(l.item.variantId)
+        return p === null ? { ...l, negotiatedPrice: l.customerPriceApplied ? '' : l.negotiatedPrice, customerPriceApplied: false } : { ...l, negotiatedPrice: String(p), customerPriceApplied: true }
+      }),
+    )
+  }
   const updateLine = useCallback((key: string, patch: Partial<CartLine>) => {
     setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)))
   }, [])
@@ -166,7 +205,11 @@ export function PosPage() {
     <RequirePermission anyOf={['sales.create']}>
       <PageHeader
         title="Billing / POS"
-        description="Totals are previewed here and recalculated by the server when the invoice is saved."
+        description={
+          channel === 'retail'
+            ? 'Retail sale — stock is taken from the retail shop. Totals are recalculated by the server on save.'
+            : 'Wholesale sale — stock is taken from the warehouse. Totals are recalculated by the server on save.'
+        }
         actions={
           <div className="inline-flex rounded-md border p-0.5" role="group" aria-label="Sale type">
             {(['retail', 'wholesale'] as const).map((c) => (
@@ -175,7 +218,7 @@ export function PosPage() {
                 size="sm"
                 variant={channel === c ? 'default' : 'ghost'}
                 disabled={c === 'wholesale' && !can('sales.wholesale')}
-                onClick={() => setChannel(c)}
+                onClick={() => switchSources(c, ownerOverride)}
                 className="capitalize"
               >
                 {c}
@@ -197,7 +240,13 @@ export function PosPage() {
                 <CardTitle className="text-base">Add items</CardTitle>
               </CardHeader>
               <CardContent>
-                <ProductSearch channel={channel} onAdd={addItem} />
+                <ProductSearch channel={channel} ownerOverride={ownerOverride} lowStockVariantIds={lowStockVariantIds} onAdd={addItem} />
+                {can('sales.alternative_source') && (
+                  <label className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
+                    <input type="checkbox" checked={ownerOverride} onChange={(e) => switchSources(channel, e.target.checked)} />
+                    Owner override: allow {channel === 'retail' ? 'warehouse' : 'retail shop'} stock for this {channel} sale
+                  </label>
+                )}
               </CardContent>
             </Card>
             <Card>
@@ -215,6 +264,7 @@ export function PosPage() {
                       key={line.key}
                       line={line}
                       channel={channel}
+                      allowedTypes={allowedTypes}
                       canNegotiate={can('sales.negotiate_price')}
                       evaluation={evaluation.lines.find((e) => e.key === line.key)}
                       lineTotal={(() => {
@@ -236,7 +286,12 @@ export function PosPage() {
                 <CardTitle className="text-base">Customer</CardTitle>
               </CardHeader>
               <CardContent className="grid gap-3">
-                <CustomerPicker channel={channel} customer={customer} onSelect={setCustomer} />
+                <CustomerPicker channel={channel} customer={customer} onSelect={selectCustomer} />
+                {customer && (customerPrices.data?.length ?? 0) > 0 && can('sales.negotiate_price') && (
+                  <Button size="sm" variant="outline" onClick={applyCustomerPrices}>
+                    Apply {customer.name}'s agreed prices ({customerPrices.data?.length})
+                  </Button>
+                )}
                 {!customer && (
                   <FormField label="Walk-in name (optional)" htmlFor="walkInName">
                     <Input id="walkInName" value={walkInName} onChange={(e) => setWalkInName(e.target.value)} placeholder="Walk-in customer" />

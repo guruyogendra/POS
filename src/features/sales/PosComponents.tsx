@@ -13,7 +13,9 @@ import { toMilli } from '@/domain/quantity'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { formatCurrency, formatStock } from '@/lib/format'
 
-import { priceFor, type CartLine, type LineEvaluation } from './pos-logic'
+import type { LocationType } from '@/data/models'
+
+import { channelStock, priceFor, type CartLine, type LineEvaluation } from './pos-logic'
 
 function safeMilli(value: string): number {
   try {
@@ -24,7 +26,17 @@ function safeMilli(value: string): number {
 }
 
 /** Product search with barcode/SKU scan support: pressing Enter adds an exact SKU/barcode match or the only result. */
-export function ProductSearch({ channel, onAdd }: { channel: SaleChannel; onAdd: (item: CatalogItem) => void }) {
+export function ProductSearch({
+  channel,
+  ownerOverride,
+  lowStockVariantIds,
+  onAdd,
+}: {
+  channel: SaleChannel
+  ownerOverride: boolean
+  lowStockVariantIds: Set<string>
+  onAdd: (item: CatalogItem) => void
+}) {
   const api = useApi()
   const [term, setTerm] = useState('')
   const debounced = useDebouncedValue(term.trim(), 200)
@@ -83,7 +95,15 @@ export function ProductSearch({ channel, onAdd }: { channel: SaleChannel; onAdd:
                   </span>
                   <span className="text-right">
                     <span className="block tabular-nums">{price === null ? <span className="text-destructive">No {channel} price</span> : `${formatCurrency(price)}/${item.uom === 'meter' ? 'm' : 'pc'}`}</span>
-                    <span className={`block text-xs ${item.stockQuantity > 0 ? 'text-muted-foreground' : 'text-destructive'}`}>{formatStock(item.stockQuantity, item.uom)} in stock</span>
+                    {(() => {
+                      const qty = channelStock(item, channel, ownerOverride)
+                      return (
+                        <span className={`block text-xs ${qty > 0 ? 'text-muted-foreground' : 'text-destructive'}`}>
+                          {qty > 0 ? `${formatStock(qty, item.uom)} ${ownerOverride ? 'in stock' : channel === 'retail' ? 'in shop' : 'in warehouse'}` : 'Out of stock'}
+                          {qty > 0 && lowStockVariantIds.has(item.variantId) && ' · low stock'}
+                        </span>
+                      )
+                    })()}
                   </span>
                 </button>
               </li>
@@ -96,20 +116,32 @@ export function ProductSearch({ channel, onAdd }: { channel: SaleChannel; onAdd:
 }
 
 /** Source selector: a roll (meter items) or a warehouse (piece items). Auto-selects a sensible default. */
-function SourceSelect({ line, onChange }: { line: CartLine; onChange: (patch: Partial<CartLine>) => void }) {
+function SourceSelect({
+  line,
+  allowedTypes,
+  onChange,
+}: {
+  line: CartLine
+  allowedTypes: LocationType[]
+  onChange: (patch: Partial<CartLine>) => void
+}) {
   const api = useApi()
   const isMeter = line.item.uom === 'meter'
   const rolls = useQuery({
     queryKey: ['inventory', 'pos-rolls', line.item.variantId],
     queryFn: () => api.inventory.listRolls({ variantId: line.item.variantId, statuses: ['available', 'remnant'] }),
     enabled: isMeter,
+    // Only rolls at locations allowed for this channel (the database enforces the same rule).
+    select: (rows) => rows.filter((r) => allowedTypes.includes(r.locationType)),
   })
   const levels = useQuery({
     queryKey: ['inventory', 'pos-levels'],
     queryFn: () => api.inventory.stockLevels(),
     enabled: !isMeter,
   })
-  const pieceLevels = (levels.data ?? []).filter((l) => l.variantId === line.item.variantId && l.uom === 'piece')
+  const pieceLevels = (levels.data ?? []).filter(
+    (l) => l.variantId === line.item.variantId && l.uom === 'piece' && allowedTypes.includes(l.locationType) && l.quantity > 0,
+  )
   const autoPicked = useRef(false)
 
   useEffect(() => {
@@ -142,7 +174,7 @@ function SourceSelect({ line, onChange }: { line: CartLine; onChange: (patch: Pa
           onChange(roll ? { rollId: roll.id, rollCode: roll.rollCode, warehouseId: roll.warehouseId, available: roll.remainingLength } : { rollId: null, rollCode: null, warehouseId: null, available: null })
         }}
       >
-        <option value="">{rolls.isLoading ? 'Loading rolls…' : rolls.data?.length ? 'Select roll…' : 'No rolls in stock'}</option>
+        <option value="">{rolls.isLoading ? 'Loading rolls…' : rolls.data?.length ? 'Select roll…' : 'No rolls at permitted locations'}</option>
         {rolls.data?.map((r) => (
           <option key={r.id} value={r.id}>
             {r.rollCode} · {r.warehouseName} · {formatStock(r.remainingLength, 'meter')}
@@ -154,14 +186,14 @@ function SourceSelect({ line, onChange }: { line: CartLine; onChange: (patch: Pa
   }
   return (
     <NativeSelect
-      aria-label={`Warehouse for ${line.item.sku}`}
+      aria-label={`Stock location for ${line.item.sku}`}
       value={line.warehouseId ?? ''}
       onChange={(e) => {
         const lvl = pieceLevels.find((l) => l.warehouseId === e.target.value)
         onChange({ warehouseId: lvl?.warehouseId ?? null, available: lvl?.quantity ?? null })
       }}
     >
-      <option value="">{levels.isLoading ? 'Loading…' : pieceLevels.length ? 'Select warehouse…' : 'No stock'}</option>
+      <option value="">{levels.isLoading ? 'Loading…' : pieceLevels.length ? 'Select location…' : 'No stock at permitted locations'}</option>
       {pieceLevels.map((l) => (
         <option key={l.warehouseId} value={l.warehouseId}>
           {l.warehouseName} · {formatStock(l.quantity, 'piece')}
@@ -176,6 +208,7 @@ export function CartLineEditor({
   evaluation,
   lineTotal,
   channel,
+  allowedTypes,
   canNegotiate,
   onChange,
   onRemove,
@@ -184,6 +217,7 @@ export function CartLineEditor({
   evaluation: LineEvaluation | undefined
   lineTotal: number | null
   channel: SaleChannel
+  allowedTypes: LocationType[]
   canNegotiate: boolean
   onChange: (patch: Partial<CartLine>) => void
   onRemove: () => void
@@ -206,7 +240,7 @@ export function CartLineEditor({
         </div>
       </div>
       <div className="grid gap-2 sm:grid-cols-[2fr_1fr_1fr_1fr_1fr]">
-        <SourceSelect line={line} onChange={onChange} />
+        <SourceSelect key={allowedTypes.join(',')} line={line} allowedTypes={allowedTypes} onChange={onChange} />
         <label className="grid gap-0.5 text-xs">
           Qty ({unit})
           <Input aria-label={`Quantity ${line.item.sku}`} inputMode="decimal" value={line.quantity} onChange={(e) => onChange({ quantity: e.target.value })} />
@@ -219,7 +253,7 @@ export function CartLineEditor({
             placeholder="—"
             disabled={!canNegotiate}
             value={line.negotiatedPrice}
-            onChange={(e) => onChange({ negotiatedPrice: e.target.value })}
+            onChange={(e) => onChange({ negotiatedPrice: e.target.value, customerPriceApplied: false })}
           />
         </label>
         <label className="grid gap-0.5 text-xs">
@@ -231,6 +265,7 @@ export function CartLineEditor({
           <Input aria-label={`Discount amount ${line.item.sku}`} inputMode="decimal" value={line.discountAmount} onChange={(e) => onChange({ discountAmount: e.target.value, discountTouched: true })} />
         </label>
       </div>
+      {line.customerPriceApplied && <p className="text-xs text-sky-700">Customer's agreed price applied (minimum-price rules still apply).</p>}
       {evaluation?.bulkRule && (
         <p className="text-xs text-emerald-700">
           <Badge variant="secondary">Bulk</Badge> {evaluation.bulkRule.name}: {evaluation.bulkRule.discountPercent}% from {evaluation.bulkRule.minQuantity} {unit}
