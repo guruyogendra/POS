@@ -1,8 +1,8 @@
 /**
- * Upgrade-path test: rebuilds the HOSTED database state as it was before the pending
- * migrations (0001–0009 applied, one organization bootstrapped, the owner's existing
- * product "Ramraj 2 in 1" at ₹450 retail / ₹400 wholesale with no GST rate or HSN),
- * then applies the pending migrations on top and checks nothing is lost or duplicated.
+ * Upgrade-path test: rebuilds the HOSTED database state (as checked read-only on
+ * 2026-12-11: migrations 0001–0016 applied, one organization, the owner's products
+ * "Ramraj 2 in 1" ₹450/₹400 and "ramraj kalyanam" ₹500/₹460, no GST rate or HSN, no
+ * stock), then applies the pending migrations on top and checks nothing is lost or duplicated.
  *
  * Runs on PGlite (local PostgreSQL in WebAssembly) — NOT against hosted Supabase.
  * The owner id and timestamps are synthetic; the product mirrors the hosted record.
@@ -18,7 +18,7 @@ import { as, createAuthUser, migrationFiles, one, rows } from './pglite-harness'
 
 const OWNER = '00000000-0000-4000-8000-0000000000f1'
 const CASHIER = '00000000-0000-4000-8000-0000000000f2'
-const APPLIED_ON_HOSTED = (file: string) => path.basename(file) < '20261210'
+const APPLIED_ON_HOSTED = (file: string) => path.basename(file) < '20261211'
 
 let db: PGlite
 const before: { categories: { id: string; name: string }[]; productId: string; variantId: string; priceIds: string[] } = {
@@ -53,6 +53,11 @@ beforeAll(async () => {
       code: '5045000', name: 'Ramraj 2 in 1', category_id: cat.id, unit_id: unit.id,
       variants: [{ sku: '5045000', retail_price: 450, wholesale_price: 400 }],
     })])).id
+    const ramraj = await one<{ id: string }>(tx, `select id from public.brands where name = 'Ramraj'`)
+    await tx.query(`select public.save_product($1::jsonb)`, [JSON.stringify({
+      code: '5047000', name: 'ramraj kalyanam', category_id: cat.id, unit_id: unit.id, brand_id: ramraj.id,
+      variants: [{ sku: '5047000', retail_price: 500, wholesale_price: 460 }],
+    })])
   })
   before.categories = await rows(db, 'select id, name from public.product_categories order by name')
   before.variantId = (await one<{ id: string }>(db, 'select id from public.product_variants where product_id = $1', [before.productId])).id
@@ -65,39 +70,35 @@ afterAll(async () => {
   await db?.close()
 })
 
-describe('upgrade from the hosted state (0001–0009 + existing data)', () => {
+describe('upgrade from the hosted state (0001–0016 + existing data)', () => {
   it('applies every pending migration without error', async () => {
     const pending = migrationFiles().filter((f) => !APPLIED_ON_HOSTED(f)).map((f) => path.basename(f))
-    expect(pending).toEqual([
-      '20261210000100_security_hardening.sql',
-      '20261210000200_inventory_enums.sql',
-      '20261210000300_locations_access_transfers.sql',
-      '20261210000400_catalog_extensions.sql',
-      '20261210000500_catalog_defaults.sql',
-      '20261210000600_dual_pos_gst.sql',
-      '20261210000700_wholesale_financial_isolation.sql',
-    ])
+    expect(pending).toEqual(['20261211000100_upi_cash_payments.sql'])
   })
 
   it('keeps Ramraj 2 in 1 exactly as it was — same ids, ₹450 / ₹400, no duplicate, no GST rate invented', async () => {
     const products = await rows<{ id: string; tax_rate_id: string | null; hsn_code_id: string | null; brand_id: string | null }>(
       db, `select id, tax_rate_id, hsn_code_id, brand_id from public.products where code = '5045000' or name ilike 'ramraj 2 in 1'`)
     expect(products).toEqual([{ id: before.productId, tax_rate_id: null, hsn_code_id: null, brand_id: null }])
+    const second = await rows<{ p: string }>(db, `select pp.tier::text || '=' || pp.price as p from public.products pr join public.product_variants v on v.product_id = pr.id
+      join public.product_prices pp on pp.variant_id = v.id and pp.effective_to is null where pr.code = '5047000' order by 1`)
+    expect(second.map((r) => r.p)).toEqual(['retail=500.00', 'wholesale=460.00'])
     const prices = await rows<{ id: string; tier: string; price: string }>(
       db, 'select id, tier::text, price from public.product_prices where variant_id = $1 and effective_to is null order by tier', [before.variantId])
     expect(prices.map((p) => [p.tier, p.price])).toEqual([['retail', '450.00'], ['wholesale', '400.00']])
     expect(prices.map((p) => p.id).sort()).toEqual([...before.priceIds].sort())
   })
 
-  it('renames the default categories in place (same ids) and adds the new ones; nothing deleted', async () => {
-    const after = await rows<{ id: string; name: string }>(db, 'select id, name from public.product_categories')
-    const byId = new Map(after.map((c) => [c.id, c.name]))
-    for (const c of before.categories) expect(byId.has(c.id)).toBe(true)
-    expect(byId.get(before.categories.find((c) => c.name === 'Dhotis')!.id)).toBe('Dhotis')
-    expect(byId.get(before.categories.find((c) => c.name === 'Linen')!.id)).toBe('Linen fabrics')
-    expect(after.map((c) => c.name).sort()).toEqual(
+  it('keeps every category with the same id and name; nothing deleted or renamed', async () => {
+    const after = await rows<{ id: string; name: string }>(db, 'select id, name from public.product_categories order by name')
+    expect(after).toEqual(before.categories)
+    expect(after.map((c) => c.name)).toEqual(
       ['Bath towels', 'Bedsheets', 'Briefs', 'Cotton fabrics', 'Dhotis', 'Face towels', 'Hand towels', 'Handloom products',
        'Linen fabrics', 'Lungi', 'Other textile products', 'Silk products', 'Towels', 'Trousers', 'Vests'])
+  })
+
+  it('adds UPI settings disabled and empty (no UPI ID is invented)', async () => {
+    expect(await one(db, 'select upi_enabled, upi_vpa, upi_payee_name from public.business_settings')).toEqual({ upi_enabled: false, upi_vpa: null, upi_payee_name: null })
   })
 
   it('creates no stock, locations, GST rates, HSN codes or GSTINs', async () => {

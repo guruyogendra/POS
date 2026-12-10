@@ -262,6 +262,11 @@ export type Database = {
           replenishment_day_of_month: number | null
           retail_prices_include_tax: boolean
           wholesale_prices_include_tax: boolean
+          upi_enabled: boolean
+          upi_vpa: string | null
+          upi_payee_name: string | null
+          upi_merchant_business_name: string | null
+          upi_merchant_phone: string | null
         }
         Insert: {
           organization_id: string
@@ -296,6 +301,11 @@ export type Database = {
           replenishment_day_of_month?: number | null
           retail_prices_include_tax?: boolean
           wholesale_prices_include_tax?: boolean
+          upi_enabled?: boolean
+          upi_vpa?: string | null
+          upi_payee_name?: string | null
+          upi_merchant_business_name?: string | null
+          upi_merchant_phone?: string | null
         }
         Update: {
           organization_id?: string
@@ -330,6 +340,11 @@ export type Database = {
           replenishment_day_of_month?: number | null
           retail_prices_include_tax?: boolean
           wholesale_prices_include_tax?: boolean
+          upi_enabled?: boolean
+          upi_vpa?: string | null
+          upi_payee_name?: string | null
+          upi_merchant_business_name?: string | null
+          upi_merchant_phone?: string | null
         }
         Relationships: [
           {
@@ -783,6 +798,85 @@ export type Database = {
           },
         ]
       }
+      payment_requests: {
+        Row: {
+          id: string
+          organization_id: string
+          invoice_id: string
+          method: Database["public"]["Enums"]["payment_method"]
+          amount: number
+          currency: string
+          transaction_ref: string
+          payee_vpa: string
+          payee_name: string
+          note: string
+          upi_uri: string
+          status: string
+          payment_id: string | null
+          created_by: string | null
+          created_at: string
+          closed_at: string | null
+        }
+        Insert: {
+          id?: string
+          organization_id: string
+          invoice_id: string
+          method?: Database["public"]["Enums"]["payment_method"]
+          amount: number
+          currency?: string
+          transaction_ref: string
+          payee_vpa: string
+          payee_name: string
+          note: string
+          upi_uri: string
+          status?: string
+          payment_id?: string | null
+          created_by?: string | null
+          created_at?: string
+          closed_at?: string | null
+        }
+        Update: {
+          id?: string
+          organization_id?: string
+          invoice_id?: string
+          method?: Database["public"]["Enums"]["payment_method"]
+          amount?: number
+          currency?: string
+          transaction_ref?: string
+          payee_vpa?: string
+          payee_name?: string
+          note?: string
+          upi_uri?: string
+          status?: string
+          payment_id?: string | null
+          created_by?: string | null
+          created_at?: string
+          closed_at?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "payment_requests_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "payment_requests_organization_id_invoice_id_fkey"
+            columns: ["organization_id", "invoice_id"]
+            isOneToOne: false
+            referencedRelation: "sales_invoices"
+            referencedColumns: ["organization_id", "id"]
+          },
+          {
+            foreignKeyName: "payment_requests_organization_id_payment_id_fkey"
+            columns: ["organization_id", "payment_id"]
+            isOneToOne: false
+            referencedRelation: "payments"
+            referencedColumns: ["organization_id", "id"]
+          },
+        ]
+      }
       payments: {
         Row: {
           id: string
@@ -802,6 +896,10 @@ export type Database = {
           verified_by: string | null
           verified_at: string | null
           rejection_reason: string | null
+          cash_tendered: number | null
+          change_returned: number | null
+          payment_request_id: string | null
+          client_request_id: string | null
         }
         Insert: {
           id?: string
@@ -821,6 +919,10 @@ export type Database = {
           verified_by?: string | null
           verified_at?: string | null
           rejection_reason?: string | null
+          cash_tendered?: number | null
+          change_returned?: never
+          payment_request_id?: string | null
+          client_request_id?: string | null
         }
         Update: {
           id?: string
@@ -840,6 +942,10 @@ export type Database = {
           verified_by?: string | null
           verified_at?: string | null
           rejection_reason?: string | null
+          cash_tendered?: number | null
+          change_returned?: never
+          payment_request_id?: string | null
+          client_request_id?: string | null
         }
         Relationships: [
           {
@@ -861,6 +967,13 @@ export type Database = {
             columns: ["organization_id", "invoice_id"]
             isOneToOne: false
             referencedRelation: "sales_invoices"
+            referencedColumns: ["organization_id", "id"]
+          },
+          {
+            foreignKeyName: "payments_request_fk"
+            columns: ["organization_id", "payment_request_id"]
+            isOneToOne: false
+            referencedRelation: "payment_requests"
             referencedColumns: ["organization_id", "id"]
           },
         ]
@@ -2691,8 +2804,13 @@ export type Database = {
           verified_by: string | null
           verified_at: string | null
           rejection_reason: string | null
+          cash_tendered: number | null
+          change_returned: number | null
+          payment_request_id: string | null
+          client_request_id: string | null
           customer_name: string | null
           invoice_number: string | null
+          upi_transaction_ref: string | null
         }
         Relationships: []
       }
@@ -3014,6 +3132,12 @@ export type Database = {
         }
         Returns: undefined
       }
+      cancel_upi_payment_request: {
+        Args: {
+          p_request_id: string
+        }
+        Returns: undefined
+      }
       confirm_gateway_payment: {
         Args: {
           p_payment_id: string
@@ -3028,6 +3152,13 @@ export type Database = {
           p_payload: Json
         }
         Returns: string
+      }
+      create_upi_payment_request: {
+        Args: {
+          p_invoice_id: string
+          p_replace?: boolean
+        }
+        Returns: Database["public"]["Tables"]["payment_requests"]["Row"]
       }
       dispatch_stock_transfer: {
         Args: {
@@ -3101,6 +3232,15 @@ export type Database = {
         }
         Returns: undefined
       }
+      record_cash_payment: {
+        Args: {
+          p_invoice_id: string
+          p_amount: number
+          p_cash_tendered: number
+          p_client_request_id: string
+        }
+        Returns: string
+      }
       record_payment: {
         Args: {
           p_method: Database["public"]["Enums"]["payment_method"]
@@ -3119,6 +3259,13 @@ export type Database = {
           p_reason: string
         }
         Returns: Database["public"]["Tables"]["rolls"]["Row"]
+      }
+      record_upi_payment: {
+        Args: {
+          p_request_id: string
+          p_utr?: string
+        }
+        Returns: string
       }
       reject_payment: {
         Args: {

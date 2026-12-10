@@ -381,14 +381,14 @@ describe('sales, payments and credit', () => {
     expect(pending).toEqual({ status: 'pending_verification', balance: '2205.00' })
 
     await expectError(
-      asUser(U.cashier, (tx) => tx.query(`select public.verify_payment($1, 'bank_statement', 'UTR-TEST')`, [payId.id])),
+      asUser(U.cashier, (tx) => tx.query(`select public.verify_payment($1, 'bank_statement', '300000000001')`, [payId.id])),
       /payments.verify/,
     )
     await expectError(
       asUser(U.accountant, (tx) => tx.query(`select public.confirm_gateway_payment($1, 'x', 1000, '{}'::jsonb)`, [payId.id])),
       /permission denied/,
     )
-    await asUser(U.accountant, (tx) => tx.query(`select public.verify_payment($1, 'bank_statement', 'UTR-TEST')`, [payId.id]))
+    await asUser(U.accountant, (tx) => tx.query(`select public.verify_payment($1, 'bank_statement', '300000000001')`, [payId.id]))
     const after = await asUser(U.accountant, (tx) =>
       one<{ outstanding: string; balance: string }>(tx,
         `select ib.outstanding, cb.balance from public.invoice_balances ib, public.customer_balances cb

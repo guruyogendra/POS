@@ -163,7 +163,7 @@ describe('ERP API on PGlite (preview seed)', () => {
     const pending = await api.payments.list({ status: 'pending_verification' })
     expect(pending).toHaveLength(1)
     expect(pending[0]!.amount).toBe(1000)
-    await api.payments.verify(pending[0]!.id, 'bank_statement', 'UTR-PREVIEW-1')
+    await api.payments.verify(pending[0]!.id, 'bank_statement', '300000000002') // synthetic 12-digit UTR
     const [inv] = await api.sales.listInvoices({ onlyOpenCredit: true })
     expect(inv!.amountPaid).toBe(1000)
     const ledger = await api.credit.ledger(inv!.customerId!)
