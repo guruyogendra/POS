@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Ban, Printer } from 'lucide-react'
+import { ArrowLeft, Ban, FileText, Printer, Receipt } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 
 import { NativeSelect } from '@/components/common/NativeSelect'
@@ -22,7 +22,9 @@ import { RequirePermission } from '@/features/auth/RequirePermission'
 import { useAuth } from '@/features/auth/use-auth'
 import { formatCurrency, formatDate } from '@/lib/format'
 
+import { CollectPaymentPanel } from './CollectPaymentPanel'
 import { InvoiceDocument } from './InvoiceDocument'
+import { PosReceipt } from './PosReceipt'
 
 function StatusBadge({ inv }: { inv: InvoiceSummary }) {
   if (inv.status === 'cancelled') return <Badge variant="destructive">Cancelled</Badge>
@@ -121,9 +123,14 @@ export function InvoicesPage() {
 
 export function InvoiceDetailPage() {
   const { invoiceId = '' } = useParams()
+  const [params] = useSearchParams()
   const api = useApi()
   const { can, isPreview } = useAuth()
   const queryClient = useQueryClient()
+  /** "receipt" = compact 80 mm POS receipt; "a4" = full invoice. Both print with the browser (Save as PDF works too). */
+  const [layout, setLayout] = useState<'a4' | 'receipt'>(params.get('receipt') === '1' ? 'receipt' : 'a4')
+  const collect = params.get('collect') === 'upi' ? 'upi' : 'cash'
+  const balance = useQuery({ queryKey: ['invoices', 'balance', invoiceId], queryFn: () => api.sales.getBalance(invoiceId) })
   const [cancelOpen, setCancelOpen] = useState(false)
   const [reason, setReason] = useState('')
 
@@ -164,8 +171,16 @@ export function InvoiceDetailPage() {
               <Ban /> Cancel invoice
             </Button>
           )}
+          <div className="inline-flex rounded-md border p-0.5" role="group" aria-label="Print layout">
+            <Button size="sm" variant={layout === 'a4' ? 'default' : 'ghost'} onClick={() => setLayout('a4')}>
+              <FileText /> A4 invoice
+            </Button>
+            <Button size="sm" variant={layout === 'receipt' ? 'default' : 'ghost'} onClick={() => setLayout('receipt')}>
+              <Receipt /> POS receipt
+            </Button>
+          </div>
           <Button size="sm" onClick={() => window.print()} disabled={!invoice.data}>
-            <Printer /> Print
+            <Printer /> Print / PDF
           </Button>
         </div>
       </div>
@@ -175,7 +190,24 @@ export function InvoiceDetailPage() {
             <div className="print:hidden">
               <PageHeader title={`Invoice ${invoice.data.invoiceNumber}`} description={`${invoice.data.customerName} · ${formatDate(invoice.data.invoiceDate)}`} />
             </div>
-            <InvoiceDocumentLazy invoiceId={invoiceId} />
+            {can('payments.record') && payments.data && (
+              <CollectPaymentPanel invoice={invoice.data} payments={payments.data} initialMethod={collect} />
+            )}
+            {layout === 'receipt' ? (
+              <>
+                {/* 80 mm roll paper when printing the compact receipt. */}
+                <style>{'@media print { @page { size: 80mm auto; margin: 2mm; } }'}</style>
+                <PosReceipt
+                  invoice={invoice.data}
+                  settings={settings.data ?? null}
+                  payments={payments.data ?? []}
+                  outstanding={balance.data?.outstanding ?? invoice.data.grandTotal}
+                  devPreview={isPreview}
+                />
+              </>
+            ) : (
+              <InvoiceDocumentLazy invoiceId={invoiceId} />
+            )}
             {payments.data && payments.data.length > 0 && (
               <Card className="mt-4 print:hidden">
                 <CardContent>

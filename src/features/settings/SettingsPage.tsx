@@ -32,6 +32,7 @@ import { gstinFeedback, isKnownStateCode } from './gst-identity'
 import { fromFormValues, previewInvoiceNumber, settingsSchema, toFormValues, type SettingsFormInput, type SettingsFormOutput } from './settings-schema'
 import { StaffCard } from './StaffCard'
 import { TaxRatesCard } from './TaxRatesCard'
+import { UpiSettingsCard } from './UpiSettingsCard'
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 
@@ -384,6 +385,7 @@ export function SettingsPage() {
       <PageHeader title="Settings" description="Business profile, GST, invoices, credit rules, discounts and staff." />
       <div className="grid gap-6">
         {can('settings.view') && <BusinessSettingsForm />}
+        {can('settings.view') && <UpiSettingsCard />}
         {can('settings.view') && <TaxRatesCard />}
         {can('settings.view') && <DiscountLimitsCard />}
         {can('users.view') && <StaffCard />}

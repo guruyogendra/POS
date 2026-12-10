@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import type { BusinessSettings } from '@/data/models'
+import type { BusinessSettingsInput } from '@/data/models'
 import { formatInvoiceNumber, shortFinancialYearLabel, financialYearLabel } from '@/domain/financial-year'
 import { isValidGstin } from '@/domain/gst'
 import { todayInIndia } from '@/domain/dates'
@@ -84,7 +84,7 @@ export const settingsSchema = z
 export type SettingsFormInput = z.input<typeof settingsSchema>
 export type SettingsFormOutput = z.output<typeof settingsSchema>
 
-export function toFormValues(s: BusinessSettings): SettingsFormInput {
+export function toFormValues(s: BusinessSettingsInput): SettingsFormInput {
   return {
     legalName: s.legalName ?? '',
     tradeName: s.tradeName ?? '',
@@ -119,7 +119,7 @@ export function toFormValues(s: BusinessSettings): SettingsFormInput {
 
 const orNull = (v: string) => (v.trim() === '' ? null : v.trim())
 
-export function fromFormValues(v: SettingsFormOutput): BusinessSettings {
+export function fromFormValues(v: SettingsFormOutput): BusinessSettingsInput {
   return {
     legalName: orNull(v.legalName),
     tradeName: orNull(v.tradeName),

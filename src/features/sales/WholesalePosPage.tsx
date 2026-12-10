@@ -162,7 +162,7 @@ export function WholesalePosPage() {
                 <Input id="billDiscount" inputMode="decimal" value={s.billDiscount} onChange={(e) => s.setBillDiscount(e.target.value)} />
               </FormField>
 
-              {s.invoice && <WholesaleTotals invoice={s.invoice} supplyType={s.evaluation.supplyType} paidNowPaise={s.paidNowPaise} balanceDuePaise={s.balanceDuePaise} />}
+              {s.invoice && <WholesaleTotals invoice={s.invoice} supplyType={s.evaluation.supplyType} paidNowPaise={s.paidNowPaise} upiPaise={s.upiPaise} balanceDuePaise={s.balanceDuePaise} />}
 
               <div className="grid gap-1">
                 <p className="text-sm font-medium">Payment &amp; credit</p>

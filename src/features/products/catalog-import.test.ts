@@ -14,6 +14,7 @@ import {
   TEMPLATE_HEADERS,
   type ImportContext,
 } from './catalog-import'
+import sampleCsv from '../../../SAMPLE_PRODUCT_CATALOGUE.csv?raw'
 import templateCsv from '../../../INITIAL_PRODUCT_IMPORT_TEMPLATE.csv?raw'
 
 import { parseCsv } from './csv'
@@ -540,6 +541,76 @@ describe('INITIAL_PRODUCT_IMPORT_TEMPLATE.csv', () => {
   })
 
   it('uses category-appropriate attributes (no attribute warnings)', () => {
+    expect(analysis.rows.flatMap((r) => r.warnings).filter((w) => /not normally used/.test(w))).toEqual([])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// SAMPLE_PRODUCT_CATALOGUE.csv against a context matching the HOSTED catalogue (2026-12-11):
+// both existing products, seeded categories/brands/sizes, no GST rates or HSN codes.
+// ---------------------------------------------------------------------------
+describe('SAMPLE_PRODUCT_CATALOGUE.csv', () => {
+  const categories = [
+    'Bedsheets', 'Lungi', 'Dhotis', 'Towels', 'Bath towels', 'Hand towels', 'Face towels', 'Trousers', 'Vests', 'Briefs',
+    'Cotton fabrics', 'Linen fabrics', 'Silk products', 'Handloom products', 'Other textile products',
+  ].map((name) => ({ id: `cat-${name}`, name }))
+  const brands = ['Ramraj', 'Jansons', 'Poomex', 'Uthayam', 'Everyday', 'Uthsav', 'Bamboo', 'RoyalKing'].map((name) => ({ id: `br-${name}`, name }))
+  const sizes = ['S', 'M', 'L', 'XL', 'XXL', 'XXXL', 'Single', 'Double', 'King size', 'Queen size', 'Bath towel', 'Hand towel', 'Face towel']
+  const existing = (code: string, name: string, retail: number, wholesale: number) => ({
+    variantId: `v-${code}`, productId: `p-${code}`, productCode: code, productName: name, sku: code, barcode: null,
+    uom: 'piece' as const, retailPrice: retail, wholesalePrice: wholesale,
+  })
+  const ctx = baseCtx({
+    categories,
+    brands,
+    attributes: sizes.map((value) => ({ id: `sz-${value}`, attribute: 'size' as const, value })),
+    hsnCodes: [],
+    taxRates: [],
+    existingVariants: [existing('5045000', 'Ramraj 2 in 1', 450, 400), existing('5047000', 'ramraj kalyanam', 500, 460)],
+  })
+  const analysis = analyzeImport(parseCsv(sampleCsv), ctx)
+  const plan = buildImportPlan(analysis, ctx)
+
+  it('has 18 products / 30 rows with no errors', () => {
+    expect(analysis.fileErrors).toEqual([])
+    expect(analysis.rows.filter((r) => r.errors.length > 0).map((r) => [r.line, r.errors])).toEqual([])
+    expect(new Set(analysis.rows.map((r) => r.values.productCode)).size).toBe(18)
+    expect(analysis.rows).toHaveLength(30)
+  })
+
+  it('matches Ramraj 2 in 1 (450 / 400) unchanged, does not touch ramraj kalyanam, and duplicates nothing', () => {
+    const ramraj = analysis.rows.filter((r) => r.values.productCode === '5045000')
+    expect(ramraj).toHaveLength(1)
+    expect(ramraj[0]!.existingVariantId).toBe('v-5045000')
+    expect(ramraj[0]!.prices.map((p) => p.action)).toEqual(['unchanged', 'unchanged'])
+    expect(analysis.rows.some((r) => r.values.productCode === '5047000' || r.values.sku === '5047000')).toBe(false)
+    // Ramraj 2 in 1 is planned against its existing product with nothing to create; ramraj kalyanam is not in the plan at all.
+    const ramrajPlan = plan.products.filter((p) => p.productCode === '5045000')
+    expect(ramrajPlan).toHaveLength(1)
+    expect(ramrajPlan[0]).toMatchObject({ existingProductId: 'p-5045000', variants: [], suggestions: [] })
+    expect(plan.products.some((p) => p.productCode === '5047000')).toBe(false)
+    // Exactly 17 new SAMPLE products are created.
+    expect(plan.products.filter((p) => p.existingProductId === null).map((p) => p.productCode).every((c) => c.startsWith('SMPL-'))).toBe(true)
+    expect(plan.products.filter((p) => p.existingProductId === null)).toHaveLength(17)
+  })
+
+  it('keeps every new product as SAMPLE data with DRAFT prices only (no live prices, GST, HSN, cost or stock)', () => {
+    const sample = analysis.rows.filter((r) => r.values.productCode !== '5045000')
+    for (const r of sample) {
+      expect(r.values.productCode.startsWith('SMPL-')).toBe(true)
+      expect(r.values.notes).toMatch(/SAMPLE \/ TEST DATA/)
+      expect(r.priceStatus === 'DRAFT' || (r.values.retailPrice === '' && r.values.wholesalePrice === '')).toBe(true)
+      expect([r.values.gstRate, r.values.hsn, r.values.purchaseCost, r.values.warehouseOpening, r.values.retailOpening, r.values.stockLocation]).toEqual(['', '', '', '', '', ''])
+      for (const p of r.prices) expect(p.action).toBe('suggest')
+    }
+    expect(plan.products.flatMap((p) => p.variants).every((v) => Object.keys(v.livePrices).length === 0)).toBe(true)
+    expect(summarizeAnalysis(analysis)).toMatchObject({ withErrors: 0, livePrices: 0, existingMatched: 1 })
+  })
+
+  it('uses metres only for fabrics and category-appropriate attributes', () => {
+    const fabrics = analysis.rows.filter((r) => /fabrics|products$/.test(r.values.category) && r.values.category !== 'Other textile products')
+    expect(fabrics.every((r) => r.unitKind === 'meter')).toBe(true)
+    expect(analysis.rows.filter((r) => !fabrics.includes(r)).every((r) => r.unitKind === 'piece')).toBe(true)
     expect(analysis.rows.flatMap((r) => r.warnings).filter((w) => /not normally used/.test(w))).toEqual([])
   })
 })

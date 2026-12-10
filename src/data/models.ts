@@ -64,7 +64,17 @@ export interface BusinessSettings {
   remnantThresholdMeters: number | null
   /** Optional reminder day (1–28) for the monthly warehouse → retail replenishment. Never automatic. */
   replenishmentDayOfMonth: number | null
+  /** UPI dynamic QR (owner-configured; format-checked only). */
+  upiEnabled: boolean
+  upiVpa: string | null
+  upiPayeeName: string | null
+  upiMerchantBusinessName: string | null
+  upiMerchantPhone: string | null
 }
+
+export type UpiSettingsInput = Pick<BusinessSettings, 'upiEnabled' | 'upiVpa' | 'upiPayeeName' | 'upiMerchantBusinessName' | 'upiMerchantPhone'>
+/** Settings saved by the main settings form (UPI is saved separately so it is never overwritten). */
+export type BusinessSettingsInput = Omit<BusinessSettings, keyof UpiSettingsInput>
 
 export interface TaxRate {
   id: string
@@ -469,6 +479,8 @@ export interface InvoiceDetail {
   id: string
   invoiceNumber: string
   invoiceDate: string
+  /** Server timestamp of issue (date and time on receipts). */
+  createdAt: string
   financialYear: string
   channel: SaleChannel
   status: InvoiceStatus
@@ -524,6 +536,29 @@ export interface Payment {
   recordedAt: string
   verifiedAt: string | null
   rejectionReason: string | null
+  /** Cash only: what the customer handed over, and the change returned (not revenue). */
+  cashTendered: number | null
+  changeReturned: number | null
+  paymentRequestId: string | null
+  /** The dynamic QR's transaction reference (tr), if the payment came from a QR. */
+  upiTransactionRef: string | null
+}
+
+export type PaymentRequestStatus = 'active' | 'superseded' | 'cancelled' | 'payment_recorded'
+
+/** One dynamic UPI QR attempt. The amount and link are computed by the server. */
+export interface PaymentRequest {
+  id: string
+  invoiceId: string
+  amount: number
+  transactionRef: string
+  payeeVpa: string
+  payeeName: string
+  note: string
+  upiUri: string
+  status: PaymentRequestStatus
+  paymentId: string | null
+  createdAt: string
 }
 
 export interface RecordPaymentInput {

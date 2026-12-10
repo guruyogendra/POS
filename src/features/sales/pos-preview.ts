@@ -28,6 +28,7 @@ export function previewToInvoiceDetail(params: {
     id: 'preview',
     invoiceNumber: 'PREVIEW',
     invoiceDate: today,
+    createdAt: new Date().toISOString(),
     financialYear: financialYearLabel(today, settings.financialYearStartMonth),
     channel: params.channel,
     status: 'issued',

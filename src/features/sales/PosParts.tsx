@@ -12,6 +12,7 @@ import type { CatalogItem, SaleChannel } from '@/data/models'
 import type { SupplyType } from '@/domain/gst'
 import { TAX_REVIEW_LABELS, type TaxReviewReason } from '@/domain/gst-treatment'
 import type { InvoiceResult } from '@/domain/invoice'
+import { quickCashOptions } from '@/domain/cash'
 import { bpToPercent, paiseToRupees } from '@/domain/money'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { formatCurrency, formatStock } from '@/lib/format'
@@ -301,11 +302,14 @@ export function WholesaleTotals({
   invoice,
   supplyType,
   paidNowPaise,
+  upiPaise = 0,
   balanceDuePaise,
 }: {
   invoice: InvoiceResult
   supplyType: SupplyType | null
   paidNowPaise: number
+  /** To be paid by UPI QR after saving (pending until verified). */
+  upiPaise?: number
   balanceDuePaise: number
 }) {
   const t = invoice.totals
@@ -339,6 +343,12 @@ export function WholesaleTotals({
       </dd>
       <dt className="text-muted-foreground">Amount paid now</dt>
       <dd className="text-right tabular-nums">{money(paidNowPaise)}</dd>
+      {upiPaise > 0 && (
+        <>
+          <dt className="text-muted-foreground">By UPI QR (pending until verified)</dt>
+          <dd className="text-right tabular-nums">{money(upiPaise)}</dd>
+        </>
+      )}
       <dt className={cn(balanceDuePaise > 0 ? 'font-medium text-amber-700' : 'text-muted-foreground')}>Balance due (credit)</dt>
       <dd className={cn('text-right tabular-nums', balanceDuePaise > 0 && 'font-medium text-amber-700')}>{money(balanceDuePaise)}</dd>
     </dl>
@@ -364,13 +374,15 @@ function TaxRows({ ratePercent, hsn, inter, cgst, sgst, igst }: { ratePercent: n
 
 const RETAIL_TENDERS: { value: Tender; label: string }[] = [
   { value: 'cash', label: 'Cash' },
-  { value: 'upi', label: 'UPI' },
+  { value: 'upi', label: 'UPI QR' },
+  { value: 'mixed', label: 'Cash + UPI' },
   { value: 'card', label: 'Card' },
   { value: 'bank_transfer', label: 'Bank' },
 ]
 const WHOLESALE_TENDERS: { value: Tender; label: string }[] = [
   { value: 'cash', label: 'Cash' },
-  { value: 'upi', label: 'UPI' },
+  { value: 'upi', label: 'UPI QR' },
+  { value: 'mixed', label: 'Cash + UPI' },
   { value: 'bank_transfer', label: 'Bank transfer' },
   { value: 'cheque', label: 'Cheque' },
   { value: 'card', label: 'Card' },
@@ -382,9 +394,10 @@ export function PaymentPanel({ session }: { session: PosSession }) {
   const retail = s.channel === 'retail'
   const tenders = retail ? [...RETAIL_TENDERS, ...(s.customer?.creditAllowed ? [{ value: 'credit' as Tender, label: 'Credit' }] : [])] : WHOLESALE_TENDERS
   const theme = CHANNEL_THEME[s.channel]
+  const cash = s.tender === 'cash' || s.tender === 'mixed'
   return (
     <div className="grid gap-2">
-      <div className={cn('grid gap-1.5', retail ? 'grid-cols-4' : 'grid-cols-3')} role="radiogroup" aria-label="Payment method">
+      <div className={cn('grid gap-1.5', retail ? 'grid-cols-3' : 'grid-cols-4')} role="radiogroup" aria-label="Payment method">
         {tenders.map((t) => (
           <button
             key={t.value}
@@ -398,26 +411,47 @@ export function PaymentPanel({ session }: { session: PosSession }) {
           </button>
         ))}
       </div>
-      {retail && s.tender === 'cash' && (
-        <div className="grid grid-cols-[1fr_auto] items-center gap-2">
-          <Input aria-label="Cash received" inputMode="decimal" placeholder="Cash received (optional)" value={s.cashReceived} onChange={(e) => s.setCashReceived(e.target.value)} />
-          <span className={cn('text-sm tabular-nums', s.cashShort && 'text-destructive')}>
-            {s.cashShort ? 'Short' : s.changeDuePaise !== null ? `Change ${money(s.changeDuePaise)}` : ''}
-          </span>
-        </div>
-      )}
-      {!retail && s.tender !== 'credit' && (
+      {!retail && (s.tender === 'cash' || s.tender === 'bank_transfer' || s.tender === 'cheque' || s.tender === 'card') && (
         <label className="grid gap-0.5 text-xs">
           Amount paid now (blank = full amount; the rest goes on credit)
           <Input aria-label="Amount paid now" inputMode="decimal" value={s.amountPaidNow} onChange={(e) => s.setAmountPaidNow(e.target.value)} />
         </label>
       )}
-      {s.tender !== 'cash' && s.tender !== 'credit' && (
+      {s.tender === 'mixed' && (
+        <label className="grid gap-0.5 text-xs">
+          Cash part (the rest is paid by UPI QR)
+          <Input aria-label="Cash part" inputMode="decimal" value={s.cashPart} onChange={(e) => s.setCashPart(e.target.value)} />
+        </label>
+      )}
+      {cash && s.cashBasisPaise > 0 && (
         <>
-          <Input aria-label="Payment reference" placeholder="Reference (UTR / txn / cheque no.)" value={s.paymentRef} onChange={(e) => s.setPaymentRef(e.target.value)} />
+          <Input aria-label="Cash received" inputMode="decimal" placeholder={`Cash received (blank = exact ${money(s.cashBasisPaise)})`} value={s.cashReceived} onChange={(e) => s.setCashReceived(e.target.value)} />
+          <div className="flex flex-wrap gap-1" role="group" aria-label="Quick cash amounts">
+            {quickCashOptions(s.cashBasisPaise).map((p, i) => (
+              <Button key={p} type="button" size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => s.setCashReceived(paiseToRupees(p).toFixed(2))}>
+                {i === 0 ? 'Exact' : money(p)}
+              </Button>
+            ))}
+          </div>
+          {s.changeDuePaise !== null && (
+            <p className="flex justify-between rounded-md bg-muted/60 px-2 py-1.5 text-sm">
+              <span>Change to return</span>
+              <strong className="tabular-nums" data-testid="pos-change">{money(s.changeDuePaise)}</strong>
+            </p>
+          )}
+        </>
+      )}
+      {(s.tender === 'upi' || s.tender === 'mixed') && (
+        <p className="text-xs text-muted-foreground">
+          {s.upiPaise > 0 && <>UPI {money(s.upiPaise)}: </>}a QR for the exact amount due is shown after saving. The payment stays <strong>pending</strong> until it is
+          verified against the bank UTR — the invoice is not marked paid before that.
+        </p>
+      )}
+      {(s.tender === 'card' || s.tender === 'bank_transfer' || s.tender === 'cheque') && (
+        <>
+          <Input aria-label="Payment reference" placeholder="Reference (txn / cheque no.)" value={s.paymentRef} onChange={(e) => s.setPaymentRef(e.target.value)} />
           <p className="text-xs text-muted-foreground">
-            Saved as <strong>pending verification</strong> — not counted as paid until an accountant verifies it against the bank/UPI statement. No payment
-            gateway is connected.
+            Saved as <strong>pending verification</strong> — not counted as paid until verified against the bank statement.
           </p>
         </>
       )}

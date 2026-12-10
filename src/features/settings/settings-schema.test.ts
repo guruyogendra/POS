@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import type { BusinessSettings } from '@/data/models'
+import type { BusinessSettingsInput } from '@/data/models'
 import { gstinCheckChar } from '@/domain/gst'
 
 import { fromFormValues, previewInvoiceNumber, settingsSchema, toFormValues } from './settings-schema'
 
-const base: BusinessSettings = {
+const base: BusinessSettingsInput = {
   legalName: null,
   tradeName: null,
   gstin: null,

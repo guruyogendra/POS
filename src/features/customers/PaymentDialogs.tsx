@@ -35,6 +35,12 @@ function PaymentSummary({ payment }: { payment: Payment }) {
           <dd>{payment.invoiceNumber}</dd>
         </>
       )}
+      {payment.upiTransactionRef && (
+        <>
+          <dt className="text-muted-foreground">UPI QR reference</dt>
+          <dd className="font-mono">{payment.upiTransactionRef}</dd>
+        </>
+      )}
     </dl>
   )
 }
@@ -60,9 +66,16 @@ function VerifyForm({ payment, onDone }: { payment: Payment; onDone: () => void 
   const api = useApi()
   const invalidate = useInvalidateCreditData()
   const [evidence, setEvidence] = useState<PaymentEvidence>(suggestedEvidence(payment.method))
-  const [reference, setReference] = useState('')
+  // A UTR the cashier noted is only a lead: it must still be matched against the bank statement.
+  const [reference, setReference] = useState(payment.method === 'upi' ? (payment.reference ?? '') : '')
   const [submitted, setSubmitted] = useState(false)
-  const referenceError = reference.trim() ? null : 'Enter the UTR / bank reference / cheque number you matched'
+  const referenceError = !reference.trim()
+    ? payment.method === 'upi'
+      ? 'Enter the UPI UTR / RRN shown on the bank statement'
+      : 'Enter the UTR / bank reference / cheque number you matched'
+    : payment.method === 'upi' && !/^[A-Za-z0-9]{12,35}$/.test(reference.trim())
+      ? 'A UPI UTR / RRN is 12–35 letters or digits (a screenshot alone is not proof)'
+      : null
 
   const verify = useMutation({
     mutationFn: () => api.payments.verify(payment.id, evidence, reference.trim()),

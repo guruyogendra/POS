@@ -6,13 +6,16 @@ import { toast } from 'sonner'
 import { useApi } from '@/data/api-context'
 import { errorMessage } from '@/data/errors'
 import type { CatalogItem, Customer, PaymentMethod, SaleChannel } from '@/data/models'
+import { evaluateCashTender, parseRupeeInput } from '@/domain/cash'
 import { paiseToRupees, rupeesToPaise } from '@/domain/money'
+import { formatCurrency } from '@/lib/format'
 import { useAuth } from '@/features/auth/use-auth'
 
 import { allowedLocationTypes, evaluateCart, newBillKey, toSaleDraft, type CartLine, type PosContext } from './pos-logic'
 import { previewToInvoiceDetail } from './pos-preview'
 
-export type Tender = PaymentMethod | 'credit'
+/** 'upi' = dynamic UPI QR (taken after saving); 'mixed' = cash part now + UPI QR for the rest. */
+export type Tender = PaymentMethod | 'credit' | 'mixed'
 
 let keySeq = 0
 
@@ -36,6 +39,8 @@ export function usePosSession(channel: SaleChannel) {
   const [cashReceived, setCashReceived] = useState('')
   /** Wholesale part payment: amount paid now (blank = full amount). The rest becomes credit. */
   const [amountPaidNow, setAmountPaidNow] = useState('')
+  /** Cash + UPI: the cash part (the rest is paid by UPI QR). */
+  const [cashPart, setCashPart] = useState('')
   const [paymentRef, setPaymentRef] = useState('')
   const [notes, setNotes] = useState('')
   const [previewOpen, setPreviewOpen] = useState(false)
@@ -151,23 +156,54 @@ export function usePosSession(channel: SaleChannel) {
   }
 
   // Payment ------------------------------------------------------------------
-  const paidNowPaise = (() => {
-    if (tender === 'credit') return 0
-    if (channel !== 'wholesale' || amountPaidNow.trim() === '') return invoice?.totals.grandTotalPaise ?? 0
-    return /^\d+(\.\d{1,2})?$/.test(amountPaidNow.trim()) ? rupeesToPaise(amountPaidNow.trim()) : NaN
-  })()
+  // All amounts are integer paise (no floating-point money). The server re-checks every amount.
+  const parseAmount = (value: string): { paise: number | null; error: string | null } => {
+    try {
+      return { paise: parseRupeeInput(value), error: null }
+    } catch (e) {
+      return { paise: null, error: (e as Error).message }
+    }
+  }
   const grandPaise = invoice?.totals.grandTotalPaise ?? 0
-  const balanceDuePaise = Number.isNaN(paidNowPaise) ? grandPaise : Math.max(grandPaise - paidNowPaise, 0)
+  const paidNowInput = parseAmount(amountPaidNow)
+  const tenderedInput = parseAmount(cashReceived)
+  const cashPartInput = parseAmount(cashPart)
+  const isCashTender = tender === 'cash' || tender === 'mixed'
+  /** Amount settled at the counter now (cash / card / bank / cheque). UPI is taken as a QR after saving. */
+  const paidNowPaise =
+    tender === 'credit' || tender === 'upi'
+      ? 0
+      : tender === 'mixed'
+        ? (cashPartInput.paise ?? 0)
+        : channel === 'wholesale' && paidNowInput.paise !== null
+          ? paidNowInput.paise
+          : grandPaise
+  /** Amount to be paid by the UPI QR (pending until verified). */
+  const upiPaise = tender === 'upi' ? grandPaise : tender === 'mixed' ? Math.max(grandPaise - paidNowPaise, 0) : 0
+  const balanceDuePaise = tender === 'upi' || tender === 'mixed' ? 0 : Math.max(grandPaise - paidNowPaise, 0)
   const isCreditSale = tender === 'credit' || balanceDuePaise > 0
   const paymentErrors: string[] = []
-  if (Number.isNaN(paidNowPaise)) paymentErrors.push('Amount paid must be a positive amount with up to 2 decimals.')
-  else if (paidNowPaise > grandPaise && invoice) paymentErrors.push('Amount paid cannot exceed the invoice total.')
+  if (channel === 'wholesale' && !isCashTender && tender !== 'upi' && tender !== 'credit' && paidNowInput.error) paymentErrors.push(paidNowInput.error)
+  if (channel === 'wholesale' && tender === 'cash' && paidNowInput.error) paymentErrors.push(paidNowInput.error)
+  if (paidNowPaise > grandPaise && invoice) paymentErrors.push('Amount paid cannot exceed the invoice total.')
+  if (tender === 'mixed') {
+    if (cashPartInput.error) paymentErrors.push(cashPartInput.error)
+    else if (!cashPartInput.paise || cashPartInput.paise >= grandPaise) paymentErrors.push('Enter the cash part (less than the total); the rest is paid by UPI QR.')
+  }
+  const cashBasisPaise = isCashTender ? paidNowPaise : 0
+  if (isCashTender && tenderedInput.error) paymentErrors.push(tenderedInput.error)
+  const tenderPaise = tenderedInput.paise ?? cashBasisPaise
+  const cashEval = isCashTender && cashBasisPaise > 0 && !tenderedInput.error ? evaluateCashTender(cashBasisPaise, tenderPaise) : null
+  if (cashEval && !cashEval.isFullPayment) paymentErrors.push(`Cash received is ${formatCurrency(paiseToRupees(cashEval.shortPaise))} short.`)
+  if ((tender === 'upi' || tender === 'mixed') && settings.data && !settings.data.upiEnabled) {
+    paymentErrors.push('UPI QR payments are not set up yet (owner: Settings → UPI payments).')
+  }
   if (isCreditSale && invoice) {
     if (!customer) paymentErrors.push('Select a customer to sell on credit.')
     else if (!customer.creditAllowed) paymentErrors.push(`${customer.name} is not allowed credit — collect the full amount.`)
   }
-  const cashShort = tender === 'cash' && channel === 'retail' && cashReceived.trim() !== '' && Number(cashReceived) < grandTotal
-  const changeDuePaise = tender === 'cash' && cashReceived.trim() && !cashShort && invoice ? rupeesToPaise(cashReceived) - grandPaise : null
+  const cashShort = cashEval ? !cashEval.isFullPayment : false
+  const changeDuePaise = cashEval && cashEval.isFullPayment ? cashEval.changePaise : null
 
   const canSave = evaluation.canSubmit && paymentErrors.length === 0 && (channel === 'retail' || can('sales.wholesale'))
 
@@ -179,6 +215,7 @@ export function usePosSession(channel: SaleChannel) {
     setBillDiscount('')
     setTender('cash')
     setCashReceived('')
+    setCashPart('')
     setAmountPaidNow('')
     setPaymentRef('')
     setNotes('')
@@ -190,30 +227,51 @@ export function usePosSession(channel: SaleChannel) {
       const draft = toSaleDraft(lines, ctx, { customerId: customer?.id ?? null, customerName: customer ? null : walkInName }, isCreditSale, notes, evaluation)
       const fingerprint = JSON.stringify(draft)
       if (billKey.current?.fingerprint !== fingerprint) billKey.current = { fingerprint, key: newBillKey(), paymentAttemptedFor: null }
-      const invoiceId = await api.sales.createInvoice({ ...draft, clientRequestId: billKey.current.key })
+      const billRef = billKey.current.key
+      const invoiceId = await api.sales.createInvoice({ ...draft, clientRequestId: billRef })
 
       let paymentNote: string | null = null
-      if (tender !== 'credit' && paidNowPaise > 0 && billKey.current.paymentAttemptedFor !== invoiceId) {
+      let next = `/invoices/${invoiceId}`
+      if (billKey.current.paymentAttemptedFor !== invoiceId) {
         billKey.current.paymentAttemptedFor = invoiceId // never auto-record a payment twice for the same invoice
         try {
-          // The amount is checked against the SERVER-computed invoice, not the client preview.
+          // Amounts are checked against the SERVER-computed invoice, not the client preview.
           const saved = await api.sales.getInvoice(invoiceId)
-          const amount = Math.min(paiseToRupees(paidNowPaise), saved.grandTotal)
-          await api.payments.record({ method: tender, amount, invoiceId, customerId: customer?.id ?? null, reference: paymentRef || null })
-          paymentNote = tender === 'cash' ? 'Cash received and recorded.' : `${tender.toUpperCase()} payment recorded as PENDING VERIFICATION.`
-          if (isCreditSale) paymentNote += ` Balance ${(saved.grandTotal - amount).toFixed(2)} is on credit.`
+          const totalPaise = rupeesToPaise(saved.grandTotal)
+          if (isCashTender) {
+            const amountPaise = tender === 'cash' && channel === 'retail' ? totalPaise : Math.min(cashBasisPaise, totalPaise)
+            if (amountPaise > 0) {
+              await api.payments.recordCash({
+                invoiceId,
+                amount: paiseToRupees(amountPaise),
+                cashTendered: paiseToRupees(Math.max(tenderPaise, amountPaise)),
+                clientRequestId: `${billRef}-cash`,
+              })
+              const change = Math.max(tenderPaise - amountPaise, 0)
+              paymentNote = `Cash ${formatCurrency(paiseToRupees(amountPaise))} recorded.${change > 0 ? ` Give change ${formatCurrency(paiseToRupees(change))}.` : ''}`
+            }
+            next += tender === 'mixed' ? '?collect=upi' : '?receipt=1'
+          } else if (tender === 'upi') {
+            next += '?collect=upi'
+            paymentNote = 'Show the UPI QR to the customer. The payment stays pending until it is verified.'
+          } else if (tender !== 'credit' && paidNowPaise > 0) {
+            const amount = Math.min(paiseToRupees(paidNowPaise), saved.grandTotal)
+            await api.payments.record({ method: tender, amount, invoiceId, customerId: customer?.id ?? null, reference: paymentRef || null })
+            paymentNote = `${tender.replace('_', ' ').toUpperCase()} payment recorded as PENDING VERIFICATION.`
+          }
+          if (isCreditSale && tender !== 'credit') paymentNote = `${paymentNote ?? ''} The balance is on credit.`.trim()
         } catch (e) {
-          paymentNote = `Invoice saved, but the payment could not be recorded: ${errorMessage(e)}. Record it from Payments.`
+          paymentNote = `Invoice saved, but the payment could not be recorded: ${errorMessage(e)}. Take payment on the invoice page.`
         }
       }
-      return { invoiceId, paymentNote }
+      return { next, paymentNote }
     },
-    onSuccess: async ({ invoiceId, paymentNote }) => {
+    onSuccess: async ({ next, paymentNote }) => {
       toast.success('Invoice saved', { description: paymentNote ?? 'Credit sale — added to the customer ledger.' })
       setPreviewOpen(false)
       reset()
       await Promise.all(['invoices', 'inventory', 'catalog', 'dashboard', 'payments', 'credit', 'customers'].map((k) => queryClient.invalidateQueries({ queryKey: [k] })))
-      navigate(`/invoices/${invoiceId}`)
+      navigate(next)
     },
     onError: (e) => toast.error(errorMessage(e)),
   })
@@ -258,6 +316,10 @@ export function usePosSession(channel: SaleChannel) {
     cashShort,
     changeDuePaise,
     amountPaidNow,
+    cashPart,
+    setCashPart,
+    cashBasisPaise,
+    upiPaise,
     setAmountPaidNow,
     paidNowPaise: Number.isNaN(paidNowPaise) ? 0 : paidNowPaise,
     balanceDuePaise,

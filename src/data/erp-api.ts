@@ -43,6 +43,9 @@ import type {
   TaxRate,
   TaxRateVersion,
   ProductTaxChange,
+  PaymentRequest,
+  BusinessSettingsInput,
+  UpiSettingsInput,
   TransferInput,
   Unit,
   Warehouse,
@@ -89,6 +92,11 @@ function mapSettings(r: RowOf<'business_settings'>): BusinessSettings {
     invoiceTerms: r.invoice_terms,
     remnantThresholdMeters: nn(r.remnant_threshold_meters),
     replenishmentDayOfMonth: r.replenishment_day_of_month,
+    upiEnabled: r.upi_enabled,
+    upiVpa: r.upi_vpa,
+    upiPayeeName: r.upi_payee_name,
+    upiMerchantBusinessName: r.upi_merchant_business_name,
+    upiMerchantPhone: r.upi_merchant_phone,
   }
 }
 
@@ -208,6 +216,26 @@ function mapPayment(r: RowOf<'payment_details'>): Payment {
     recordedAt: r.recorded_at!,
     verifiedAt: r.verified_at,
     rejectionReason: r.rejection_reason,
+    cashTendered: nn(r.cash_tendered),
+    changeReturned: nn(r.change_returned),
+    paymentRequestId: r.payment_request_id,
+    upiTransactionRef: r.upi_transaction_ref,
+  }
+}
+
+function mapPaymentRequest(r: RowOf<'payment_requests'>): PaymentRequest {
+  return {
+    id: r.id,
+    invoiceId: r.invoice_id,
+    amount: n(r.amount),
+    transactionRef: r.transaction_ref,
+    payeeVpa: r.payee_vpa,
+    payeeName: r.payee_name,
+    note: r.note,
+    upiUri: r.upi_uri,
+    status: r.status as PaymentRequest['status'],
+    paymentId: r.payment_id,
+    createdAt: r.created_at,
   }
 }
 
@@ -296,7 +324,23 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
       if (!row) throw new AppError('Business settings not found. Complete the first-time setup.')
       return mapSettings(row)
     },
-    async update(organizationId: string, s: BusinessSettings): Promise<void> {
+    /** Owner only (RLS: settings.manage). The database re-checks the UPI ID format and completeness. */
+    async updateUpi(organizationId: string, u: UpiSettingsInput): Promise<void> {
+      const updated = await db.update(
+        'business_settings',
+        {
+          upi_enabled: u.upiEnabled,
+          upi_vpa: blank(u.upiVpa),
+          upi_payee_name: blank(u.upiPayeeName),
+          upi_merchant_business_name: blank(u.upiMerchantBusinessName),
+          upi_merchant_phone: blank(u.upiMerchantPhone),
+        },
+        { organization_id: organizationId },
+      )
+      if (updated.length === 0) throw new AppError('Only the owner can change UPI settings.', '42501')
+    },
+    /** Saves the business profile / GST / invoice / credit settings. UPI settings are saved separately (updateUpi). */
+    async update(organizationId: string, s: BusinessSettingsInput): Promise<void> {
       const updated = await db.update(
         'business_settings',
         {
@@ -893,6 +937,12 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
         customerName: names.get(r.invoice_id!) ?? '',
       }))
     },
+    /** Confirmed position of one invoice (pending payments are NOT counted as paid). */
+    async getBalance(invoiceId: string): Promise<{ grandTotal: number; amountPaid: number; outstanding: number }> {
+      const [r] = await db.select('invoice_balances', { filters: [{ col: 'invoice_id', op: 'eq', value: invoiceId }] })
+      if (!r) throw new AppError('Invoice not found', 'P0002')
+      return { grandTotal: n(r.grand_total), amountPaid: n(r.amount_paid), outstanding: n(r.outstanding) }
+    },
     async getInvoice(id: string): Promise<InvoiceDetail> {
       const [h] = await db.select('sales_invoices', { filters: [{ col: 'id', op: 'eq', value: id }] })
       if (!h) throw new AppError('Invoice not found', 'P0002')
@@ -901,6 +951,7 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
         id: h.id,
         invoiceNumber: h.invoice_number,
         invoiceDate: h.invoice_date,
+        createdAt: h.created_at,
         financialYear: h.financial_year,
         channel: h.channel,
         status: h.status,
@@ -985,6 +1036,38 @@ export function createErpApi(db: DbPort, auth: AuthPort) {
     },
     async reject(paymentId: string, reason: string): Promise<void> {
       await db.rpc('reject_payment', { p_payment_id: paymentId, p_reason: reason })
+    },
+    /**
+     * Cash at the POS: confirmed immediately (cashier-attested). The server rejects amounts above the
+     * balance due and cash received below the amount. Replaying the same key returns the same payment.
+     */
+    async recordCash(input: { invoiceId: string; amount: number; cashTendered: number; clientRequestId: string }): Promise<string> {
+      return db.rpc('record_cash_payment', {
+        p_invoice_id: input.invoiceId,
+        p_amount: input.amount,
+        p_cash_tendered: input.cashTendered,
+        p_client_request_id: input.clientRequestId,
+      })
+    },
+    /** Dynamic UPI QR for the exact amount still open (computed by the server). replace = new QR. */
+    async createUpiRequest(invoiceId: string, replace = false): Promise<PaymentRequest> {
+      const row = await db.rpc('create_upi_payment_request', { p_invoice_id: invoiceId, p_replace: replace })
+      return mapPaymentRequest(row as unknown as RowOf<'payment_requests'>)
+    },
+    async cancelUpiRequest(requestId: string): Promise<void> {
+      await db.rpc('cancel_upi_payment_request', { p_request_id: requestId })
+    },
+    /** "Customer says paid": records a PENDING UPI payment (not counted until verified with the UTR). */
+    async recordUpiClaim(requestId: string, utr: string | null): Promise<string> {
+      return db.rpc('record_upi_payment', { p_request_id: requestId, p_utr: blank(utr) ?? undefined })
+    },
+    async listRequests(invoiceId: string): Promise<PaymentRequest[]> {
+      const rows = await db.select('payment_requests', {
+        filters: [{ col: 'invoice_id', op: 'eq', value: invoiceId }],
+        order: [{ col: 'created_at', ascending: false }],
+        limit: 50,
+      })
+      return rows.map(mapPaymentRequest)
     },
   }
 
