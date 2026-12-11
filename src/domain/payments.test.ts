@@ -76,3 +76,35 @@ describe('cash tendering (exact paise)', () => {
     expect(quickCashOptions(125_025)).toEqual([125_025, 130_000, 150_000, 200_000])
   })
 })
+
+describe('exact paise end to end (round-off off — owner decision)', () => {
+  // Rate is a test input only; the app never hard-codes GST rates.
+  it.each([
+    [45_000, 50_000],
+    [45_050, 50_000],
+    [45_075, 50_000],
+    [125_025, 200_000],
+    [1_099_999, 1_100_000],
+  ])('%i paise: retail invoice total = price; QR amount = total; change = tendered − total', async (pricePaise, tenderedPaise) => {
+    const { computeInvoice } = await import('./invoice')
+    const { summarizeReceipt } = await import('../features/sales/receipt-logic')
+    const inv = computeInvoice({
+      lines: [{ key: '1', description: 't', hsnCode: '9999', uom: 'piece', quantityMilli: 1000, unitPricePaise: pricePaise, listPricePaise: pricePaise, priceSource: 'retail', gstRateBp: 500 }],
+      supplyType: 'intra_state',
+      pricesIncludeTax: true,
+      roundOffToRupee: false,
+    })
+    expect(inv.totals.grandTotalPaise).toBe(pricePaise)
+    expect(inv.totals.roundOffPaise).toBe(0)
+    expect(inv.totals.taxablePaise + inv.totals.cgstPaise + inv.totals.sgstPaise).toBe(pricePaise)
+    expect(buildUpiUri({ ...base, amountPaise: inv.totals.grandTotalPaise })).toContain(`&am=${upiAmount(pricePaise)}&`)
+    expect(evaluateCashTender(inv.totals.grandTotalPaise, tenderedPaise).changePaise).toBe(tenderedPaise - pricePaise)
+    const receipt = summarizeReceipt({ cancelled: false, isCreditSale: false, grandTotalRupees: pricePaise / 100, outstandingRupees: 0, payments: [{ status: 'confirmed', amount: pricePaise / 100, changeReturned: (tenderedPaise - pricePaise) / 100 }] })
+    expect(receipt).toMatchObject({ status: 'PAID', paidPaise: pricePaise, outstandingPaise: 0, changePaise: tenderedPaise - pricePaise })
+  })
+
+  it('₹450.75 is requested as 450.75 (never 451.00) and ₹500 gives ₹49.25 change', () => {
+    expect(buildUpiUri({ ...base, amountPaise: 45_075 })).toContain('&am=450.75&')
+    expect(evaluateCashTender(45_075, 50_000).changePaise).toBe(4_925)
+  })
+})

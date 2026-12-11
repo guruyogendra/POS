@@ -79,7 +79,7 @@ export function CollectPaymentPanel({
           <Alert data-testid="payment-pending">
             <Hourglass />
             <AlertDescription>
-              {money(pendingPaise)} is recorded as <strong>pending verification</strong> and is not counted as paid. The owner, manager or accountant
+              {money(pendingPaise)} is recorded as <strong>pending verification</strong> and is not counted as paid. The owner or accountant
               verifies it with the bank UTR under Payments; until then this invoice is not paid.
             </AlertDescription>
           </Alert>
@@ -242,7 +242,7 @@ function UpiForm({ invoiceId, autoStart, onDone }: { invoiceId: string; autoStar
         <Hourglass />
         <AlertDescription>
           UPI payment of {formatCurrency(recorded.amount)} (QR ref {recorded.transactionRef}) is recorded as <strong>pending verification</strong>. The invoice
-          is not marked paid until the owner, manager or accountant verifies the UTR against the bank statement (Payments).
+          is not marked paid until the owner or accountant verifies the UTR against the bank statement (Payments).
         </AlertDescription>
       </Alert>
     )

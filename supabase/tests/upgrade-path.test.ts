@@ -21,9 +21,9 @@ const CASHIER = '00000000-0000-4000-8000-0000000000f2'
 const APPLIED_ON_HOSTED = (file: string) => path.basename(file) < '20261211'
 
 let db: PGlite
-const before: { categories: { id: string; name: string }[]; productId: string; variantId: string; priceIds: string[] } = {
-  categories: [], productId: '', variantId: '', priceIds: [],
-}
+const before: {
+  categories: { id: string; name: string }[]; productId: string; variantId: string; priceIds: string[]; roundOff: boolean; managerPermissionCount: number
+} = { categories: [], productId: '', variantId: '', priceIds: [], roundOff: false, managerPermissionCount: 0 }
 
 async function apply(files: string[]) {
   for (const f of files) {
@@ -63,6 +63,8 @@ beforeAll(async () => {
   before.variantId = (await one<{ id: string }>(db, 'select id from public.product_variants where product_id = $1', [before.productId])).id
   before.priceIds = (await rows<{ id: string }>(db, 'select id from public.product_prices where variant_id = $1 order by id', [before.variantId])).map((r) => r.id)
 
+  before.roundOff = (await one<{ r: boolean }>(db, 'select round_off_invoice_total as r from public.business_settings')).r
+  before.managerPermissionCount = (await one<{ n: number }>(db, `select count(*)::int as n from public.role_permissions where role = 'manager'`)).n
   await apply(files.filter((f) => !APPLIED_ON_HOSTED(f)))
 })
 
@@ -73,7 +75,7 @@ afterAll(async () => {
 describe('upgrade from the hosted state (0001–0016 + existing data)', () => {
   it('applies every pending migration without error', async () => {
     const pending = migrationFiles().filter((f) => !APPLIED_ON_HOSTED(f)).map((f) => path.basename(f))
-    expect(pending).toEqual(['20261211000100_upi_cash_payments.sql'])
+    expect(pending).toEqual(['20261211000100_upi_cash_payments.sql', '20261211000200_exact_paise_upi_verifiers.sql'])
   })
 
   it('keeps Ramraj 2 in 1 exactly as it was — same ids, ₹450 / ₹400, no duplicate, no GST rate invented', async () => {
@@ -95,6 +97,21 @@ describe('upgrade from the hosted state (0001–0016 + existing data)', () => {
     expect(after.map((c) => c.name)).toEqual(
       ['Bath towels', 'Bedsheets', 'Briefs', 'Cotton fabrics', 'Dhotis', 'Face towels', 'Hand towels', 'Handloom products',
        'Linen fabrics', 'Lungi', 'Other textile products', 'Silk products', 'Towels', 'Trousers', 'Vests'])
+  })
+
+  it('switches the existing business to exact paise (round-off was ON on hosted)', async () => {
+    expect(before.roundOff).toBe(true)
+    expect(await one(db, 'select round_off_invoice_total from public.business_settings')).toEqual({ round_off_invoice_total: false })
+  })
+
+  it('limits UPI verification to owner and accountant without removing other manager permissions', async () => {
+    const perms = async (role: string) => (await rows<{ p: string }>(db, 'select permission_code as p from public.role_permissions where role = $1', [role])).map((r) => r.p)
+    expect(await perms('owner')).toContain('payments.verify_upi')
+    expect(await perms('accountant')).toContain('payments.verify_upi')
+    const manager = await perms('manager')
+    expect(manager).not.toContain('payments.verify_upi')
+    expect(manager.length).toBe(before.managerPermissionCount) // nothing removed from the manager
+    expect(manager).toContain('payments.verify')
   })
 
   it('adds UPI settings disabled and empty (no UPI ID is invented)', async () => {

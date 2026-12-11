@@ -41,6 +41,7 @@ export const PERMISSIONS = {
   'sales.cancel': 'Cancel issued invoices',
   'payments.record': 'Record cash receipts (cashier-attested)',
   'payments.verify': 'Verify non-cash payments against bank/gateway evidence',
+  'payments.verify_upi': 'Manually verify or reject UPI payments (bank UTR) — owner and accountant only',
   'credit.view': 'View customer ledgers, dues and interest',
   'credit.manage': 'Post interest, adjustments and allocate payments',
   'reports.view': 'View business analytics',
@@ -61,7 +62,15 @@ export const ROLE_PERMISSIONS: Record<AppRole, readonly Permission[]> = {
   // Managers work at the locations assigned to them (staff_location_access).
   manager: ALL.filter(
     (p) =>
-      !['users.manage', 'settings.manage', 'sales.alternative_source', 'inventory.all_locations', 'inventory.retail_locations'].includes(p),
+      ![
+        'users.manage',
+        'settings.manage',
+        'sales.alternative_source',
+        'inventory.all_locations',
+        'inventory.retail_locations',
+        // Owner decision 2026-12-11: only the owner and the accountant verify UPI payments.
+        'payments.verify_upi',
+      ].includes(p),
   ),
   cashier: [
     'catalog.view',
@@ -93,6 +102,7 @@ export const ROLE_PERMISSIONS: Record<AppRole, readonly Permission[]> = {
     'sales.view',
     'payments.record',
     'payments.verify',
+    'payments.verify_upi',
     'credit.view',
     'credit.manage',
     'reports.view',

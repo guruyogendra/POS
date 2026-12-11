@@ -15,6 +15,8 @@ import { PaymentStatusBadge } from './shared'
 export function PaymentsTable({ payments, showCustomer = true, emptyTitle = 'No payments' }: { payments: Payment[]; showCustomer?: boolean; emptyTitle?: string }) {
   const { can } = useAuth()
   const canVerify = can('payments.verify')
+  /** UPI payments: owner and accountant only (payments.verify_upi; enforced in the database too). */
+  const canVerifyPayment = (p: Payment) => (p.method === 'upi' ? can('payments.verify_upi') : can('payments.verify'))
   const [verifying, setVerifying] = useState<Payment | null>(null)
   const [rejecting, setRejecting] = useState<Payment | null>(null)
 
@@ -79,7 +81,10 @@ export function PaymentsTable({ payments, showCustomer = true, emptyTitle = 'No 
               </TableCell>
               {canVerify && (
                 <TableCell className="text-right">
-                  {p.status === 'pending_verification' && (
+                  {p.status === 'pending_verification' && !canVerifyPayment(p) && (
+                    <span className="text-xs text-muted-foreground">UPI is verified by the owner or accountant</span>
+                  )}
+                  {p.status === 'pending_verification' && canVerifyPayment(p) && (
                     <div className="flex justify-end gap-2">
                       <Button size="sm" onClick={() => setVerifying(p)}>
                         Verify

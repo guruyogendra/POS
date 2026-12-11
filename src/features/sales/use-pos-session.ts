@@ -76,7 +76,8 @@ export function usePosSession(channel: SaleChannel) {
       placeOfSupplyStateCode: placeOfSupply.trim() || null,
       customer: customer ? { gstin: customer.gstin, stateCode: customer.stateCode } : null,
       pricesIncludeTax,
-      roundOffToRupee: settings.data?.roundOffInvoiceTotal ?? true,
+      // Exact paise by default (owner decision); the server applies the same saved setting.
+      roundOffToRupee: settings.data?.roundOffInvoiceTotal ?? false,
       billDiscount,
       bulkRules: (bulkRules.data ?? []).filter((r) => r.isActive),
       roleDiscountLimitPercent: limits.data?.find((l) => l.role === profile?.role)?.maxDiscountPercent ?? null,

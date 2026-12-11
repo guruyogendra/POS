@@ -81,7 +81,7 @@ function UpiSettingsForm({ saved }: { saved: BusinessSettings }) {
         </CardTitle>
         <CardDescription>
           Dynamic UPI QR codes on the POS use this UPI ID and the exact amount due on each invoice. A QR only requests a payment: UPI payments stay
-          <strong> pending</strong> until the owner, manager or accountant verifies the bank UTR. No payment gateway is connected, so there is no automatic
+          <strong> pending</strong> until the owner or the accountant verifies the bank UTR. No payment gateway is connected, so there is no automatic
           confirmation.
         </CardDescription>
       </CardHeader>

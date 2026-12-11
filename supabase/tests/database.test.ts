@@ -290,7 +290,7 @@ describe('sales, payments and credit', () => {
       supplyType: 'intra_state',
       pricesIncludeTax: true, // retail prices are GST-inclusive by default (migration 0015)
       billDiscountPaise: rupeesToPaise(100),
-      roundOffToRupee: true,
+      roundOffToRupee: false, // exact paise: round-off is off by default (migration 0018)
     })
     const paise = (v: string) => rupeesToPaise(v)
     expect(inv.invoice_number).toMatch(/^T\/\d{2}-\d{2}\/00001$/) // short FY label keeps numbers ≤ 16 chars
@@ -894,7 +894,7 @@ describe('retail / wholesale GST billing (migration 0015)', () => {
         key: String(i), description: '', hsnCode: '9999', uom: 'piece' as const, quantityMilli: toMilli(1),
         unitPricePaise: rupeesToPaise(price!), listPricePaise: rupeesToPaise(price!), priceSource: 'retail' as const, gstRateBp: percentToBp(rate!),
       })),
-      supplyType: 'intra_state', pricesIncludeTax: true, roundOffToRupee: true,
+      supplyType: 'intra_state', pricesIncludeTax: true, roundOffToRupee: false,
     })
     expect(ts.totals.taxablePaise).toBe(112469)
     expect(ts.totals.grandTotalPaise).toBe(125000)

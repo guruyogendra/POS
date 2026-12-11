@@ -2,7 +2,7 @@
 
 Status (2026-12-11):
 - Implemented and tested **locally**.
-- Migration `20261211000100_upi_cash_payments.sql` is **not applied** to hosted Supabase.
+- Migrations `20261211000100_upi_cash_payments.sql` and `20261211000200_exact_paise_upi_verifiers.sql` are **not applied** to hosted Supabase.
 - Nothing has been deployed.
 
 ## How payment status works (the rule that never changes)
@@ -12,7 +12,7 @@ A payment counts towards an invoice **only when it is CONFIRMED**:
 | Method | Becomes confirmed when |
 |---|---|
 | Cash | It is recorded at the counter (cashier-attested) |
-| UPI (QR) | The owner, manager or accountant verifies the **bank UTR/RRN**, or a verified payment-gateway webhook confirms it (service role only; no gateway is connected yet) |
+| UPI (QR) | The **owner or the accountant** verifies the **bank UTR/RRN**, or a verified payment-gateway webhook confirms it (service role only; no gateway is connected yet) |
 | Card / bank / cheque | It is verified against the statement or settlement |
 
 None of these confirm a payment:
@@ -50,7 +50,7 @@ Settings → **UPI payments**:
 3. The QR, exact amount, UPI ID (with Copy), invoice number and QR reference are shown.
 4. **New QR** replaces the attempt with a new reference; the old one stops being valid. Asking again without "New QR" returns the same QR, so no duplicate is created.
 5. **Customer has paid — record for verification** records a **pending** UPI payment for that exact amount. You can optionally note the UTR from the customer's app; the same UTR can never be used twice.
-6. The accountant (or owner or manager) opens **Payments → Pending verification**. They match the amount and QR reference with the bank statement, enter the **UTR/RRN** (12–35 letters or digits; a screenshot alone is refused), and confirm. Only then is the invoice paid. Who verified it, and when, is stored.
+6. The **accountant or the owner** opens **Payments → Pending verification**. Managers, cashiers and warehouse staff cannot verify or reject UPI payments; the database refuses even a direct call. They match the amount and QR reference with the bank statement, enter the **UTR/RRN** (12–35 letters or digits; a screenshot alone is refused), and confirm. Only then is the invoice paid. Who verified it, and when, is stored.
 
 The amount comes from the server: invoice total − verified payments − pending payments. The browser cannot change it.
 
@@ -95,9 +95,13 @@ There is **no provider, no webhook endpoint and no credentials** yet, so there i
 - a server-side Edge Function that verifies the provider's signature, amount, currency and reference, then calls `confirm_gateway_payment`;
 - the provider secrets stored in Supabase secrets, never in the app.
 
-## Decision needed: invoice round-off
+## Exact paise (owner decision, 2026-12-11)
 
-`round_off_invoice_total` is **ON** (the default). With paise prices, a ₹450.75 retail item is billed — and the QR requests — **₹451.00**, with ₹0.25 shown as round-off. If customers must pay exactly the displayed price, turn it off in Settings → Invoices. The calculations themselves never lose paise.
+Invoice round-off is **OFF**: the default is false (migration 0018), and the existing business is switched off. So ₹450.75 stays ₹450.75 on the invoice, the UPI QR (`am=450.75`), the cash payment (₹500 → ₹49.25 change), the receipt and the balance.
+
+GST is still calculated per line and rounded to the paisa, exactly as before. The server's invoice total is the amount every payment function uses.
+
+The setting remains visible in Settings → Invoices, labelled OFF with an explanation. If someone switches it on, totals are rounded and a round-off line is shown.
 
 ## Who can do what (enforced in the database)
 
@@ -105,7 +109,8 @@ There is **no provider, no webhook endpoint and no credentials** yet, so there i
 |---|:-:|:-:|:-:|:-:|:-:|
 | Change UPI settings | ✔ | | | | |
 | Record cash / show UPI QR / note "customer has paid" | ✔ | ✔ | ✔ (retail invoices only) | | ✔ |
-| Verify or reject UPI and other payments (UTR) | ✔ | ✔ | | | ✔ |
+| Verify or reject **UPI** payments (UTR) — `payments.verify_upi` | ✔ | | | | ✔ |
+| Verify or reject cheque / bank / card payments — `payments.verify` | ✔ | ✔ | | | ✔ |
 | See wholesale invoices, payments and QR requests | ✔ | ✔ | | | ✔ |
 
-The prompt mentioned "Owner / authorised Accountant" for verification. **Managers** also hold `payments.verify` under the existing role design; tell me if that should be removed.
+UPI verification is limited to the owner and accountant (owner decision, 2026-12-11; enforced in `verify_payment` and `reject_payment`). Managers keep every other permission they had.

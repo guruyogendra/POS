@@ -311,7 +311,13 @@ function BusinessSettingsForm() {
                 </FormField>
                 <div className="grid gap-2">
                   <SwitchField control={control} name="invoiceIncludeFinancialYear" label="Include financial year" hint="e.g. INV/26-27/00001" disabled={!canEdit} />
-                  <SwitchField control={control} name="roundOffInvoiceTotal" label="Round total to nearest rupee" hint="Shows the difference as round-off" disabled={!canEdit} />
+                  <SwitchField
+                    control={control}
+                    name="roundOffInvoiceTotal"
+                    label="Round invoice total to the nearest rupee"
+                    hint="OFF by owner decision (exact paise): ₹450.75 stays ₹450.75 on the invoice, the UPI QR and the receipt. Turning it on would round totals and show a round-off line."
+                    disabled={!canEdit}
+                  />
                 </div>
                 <InvoicePreview control={control} />
                 <FormField label="Terms printed on invoices" htmlFor="invoiceTerms" error={err('invoiceTerms')} className="sm:col-span-2">

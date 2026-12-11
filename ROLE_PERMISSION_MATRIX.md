@@ -54,6 +54,7 @@ Enforcement points:
 | sales.cancel | ✔ | ✔ | | | |
 | payments.record | ✔ | ✔ | ✔ | | ✔ |
 | payments.verify | ✔ | ✔ | | | ✔ |
+| **payments.verify_upi** (verify / reject UPI payments; migration 0018) | ✔ | **–** | | | ✔ |
 | credit.view / credit.manage | ✔ / ✔ | ✔ / ✔ | **– / –** (removed, migration 0016) | | ✔ / ✔ |
 | **finance.view_wholesale** (wholesale invoices, payments, customers, balances, agreed prices) | ✔ | ✔ | **–** | | ✔ |
 | reports.view | ✔ | ✔ | | | ✔ |

@@ -9,6 +9,9 @@ import type { PGlite, Transaction } from '@electric-sql/pglite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { gstinCheckChar } from '../../src/domain/gst'
+import { computeInvoice } from '../../src/domain/invoice'
+import { percentToBp, rupeesToPaise } from '../../src/domain/money'
+import { toMilli } from '../../src/domain/quantity'
 import { buildUpiUri } from '../../src/domain/upi'
 import { as, createAuthUser, createTestDatabase, one, rows } from './pglite-harness'
 
@@ -48,8 +51,8 @@ beforeAll(async () => {
       await tx.query('select public.add_staff_member($1, $2, $3)', [`${name}@pay.test`, name, role])
     }
     const body = '29ABCDE1234F1Z'
-    // Round-off OFF so the paise paths are exercised (the default ON is tested separately below).
-    await tx.query(`update public.business_settings set state_code = '29', gstin = $1, round_off_invoice_total = false`, [body + gstinCheckChar(body)])
+    // Round-off is left at its DEFAULT (OFF since migration 0018) — exact paise everywhere.
+    await tx.query(`update public.business_settings set state_code = '29', gstin = $1`, [body + gstinCheckChar(body)])
     const rate = (await one<{ id: string }>(tx, `insert into public.tax_rates (organization_id, name, rate) values ($1, 'TEST 5', 5) returning id`, [x.org])).id
     const hsn = (await one<{ id: string }>(tx, `insert into public.hsn_codes (organization_id, code) values ($1, '9999') returning id`, [x.org])).id
     const cat = (await one<{ id: string }>(tx, `select id from public.product_categories where name = 'Dhotis'`)).id
@@ -217,16 +220,153 @@ describe('dynamic UPI QR', () => {
   })
 })
 
-describe('invoice round-off setting (business decision)', () => {
-  it('with round-off ON (the default) a ₹450.75 retail item is billed and requested as ₹451.00', async () => {
+describe('exact paise billing (owner decision, migration 0018)', () => {
+  const AMOUNTS = ['450.00', '450.50', '450.75', '1250.25', '10999.99']
+  const items: Record<string, string> = {}
+
+  beforeAll(async () => {
+    await asUser(U.owner, async (tx) => {
+      const rate = (await one<{ id: string }>(tx, `select id from public.tax_rates where name = 'TEST 5'`)).id
+      const hsn = (await one<{ id: string }>(tx, `select id from public.hsn_codes where code = '9999'`)).id
+      const cat = (await one<{ id: string }>(tx, `select id from public.product_categories where name = 'Dhotis'`)).id
+      const piece = (await one<{ id: string }>(tx, `select id from public.units where code = 'piece'`)).id
+      for (const amount of AMOUNTS) {
+        const code = `TPAISE-${amount.replace('.', '-')}`
+        const p = await one<{ id: string }>(tx, `insert into public.products (organization_id, category_id, code, name, unit_id, hsn_code_id, tax_rate_id)
+                                                 values ($1, $2, $3, $3, $4, $5, $6) returning id`, [x.org, cat, code, piece, hsn, rate])
+        const v = (await one<{ id: string }>(tx, `insert into public.product_variants (organization_id, product_id, sku) values ($1, $2, $3) returning id`, [x.org, p.id, code])).id
+        await tx.query(`select public.set_variant_price($1, 'retail', $2::numeric)`, [v, amount])
+        await tx.query(`select public.set_variant_price($1, 'wholesale', $2::numeric)`, [v, amount])
+        await tx.query('select public.receive_pieces($1, $2, 10)', [v, x.shop])
+        await tx.query('select public.receive_pieces($1, $2, 10)', [v, x.godown])
+        items[amount] = v
+      }
+    })
+  })
+
+  it('has round-off OFF by default for a new business', async () => {
+    expect(await one(db, 'select round_off_invoice_total from public.business_settings where organization_id = $1', [x.org])).toEqual({ round_off_invoice_total: false })
+  })
+
+  it.each(AMOUNTS)('retail (GST-inclusive) ₹%s: invoice, UPI QR, cash change, receipt amounts and balance keep exact paise', async (amount) => {
+    const inv = await invoice(U.cashier, { channel: 'retail', client_request_id: key(), lines: [{ variant_id: items[amount], warehouse_id: x.shop, quantity: 1 }] })
+    const h = await one<Record<string, string>>(db, `select grand_total::text, round_off::text, taxable_amount::text, cgst_amount::text, sgst_amount::text from public.sales_invoices where id = $1`, [inv])
+    expect(h.grand_total).toBe(Number(amount).toFixed(2)) // never rounded to whole rupees
+    expect(h.round_off).toBe('0.00')
+    expect(rupeesToPaise(h.taxable_amount!) + rupeesToPaise(h.cgst_amount!) + rupeesToPaise(h.sgst_amount!)).toBe(rupeesToPaise(amount))
+    // Same numbers as the POS (TypeScript) calculation with round-off off.
+    const ts = computeInvoice({ lines: [{ key: '1', description: '', hsnCode: '9999', uom: 'piece', quantityMilli: toMilli(1), unitPricePaise: rupeesToPaise(amount), listPricePaise: rupeesToPaise(amount), priceSource: 'retail', gstRateBp: percentToBp(5) }], supplyType: 'intra_state', pricesIncludeTax: true, roundOffToRupee: false })
+    expect(ts.totals.grandTotalPaise).toBe(rupeesToPaise(h.grand_total!))
+    expect(ts.totals.taxablePaise).toBe(rupeesToPaise(h.taxable_amount!))
+    // UPI QR requests exactly the invoice amount.
+    const req = await call<{ amount: string; upi_uri: string; id: string }>(U.cashier, 'select id, amount::text, upi_uri from public.create_upi_payment_request($1)', [inv])
+    expect(req.amount).toBe(h.grand_total)
+    expect(req.upi_uri).toContain(`&am=${h.grand_total}&`)
+    await asUser(U.cashier, (tx) => tx.query('select public.cancel_upi_payment_request($1)', [req.id]))
+    // Cash: change in exact paise; only the invoice amount is applied.
+    const tendered = rupeesToPaise(amount) <= 50_000 ? '500.00' : rupeesToPaise(amount) <= 200_000 ? '2000.00' : '11000.00'
+    const pay = await call<{ id: string }>(U.cashier, 'select public.record_cash_payment($1, $2::numeric, $3::numeric, $4) as id', [inv, h.grand_total, tendered, key()])
+    const row = await one<Record<string, string>>(db, 'select amount::text, cash_tendered::text, change_returned::text from public.payments where id = $1', [pay.id])
+    expect(row).toEqual({ amount: h.grand_total, cash_tendered: tendered, change_returned: ((rupeesToPaise(tendered) - rupeesToPaise(amount)) / 100).toFixed(2) })
+    expect(await balance(inv)).toEqual({ outstanding: '0.00', paid: h.grand_total })
+  })
+
+  it('₹450.75 → QR 450.75 (never 451.00); ₹500 cash → ₹49.25 change', async () => {
+    const inv = await invoice(U.cashier, { channel: 'retail', client_request_id: key(), lines: [{ variant_id: items['450.75'], warehouse_id: x.shop, quantity: 1 }] })
+    const req = await call<{ upi_uri: string; amount: string; id: string }>(U.cashier, 'select id, amount::text, upi_uri from public.create_upi_payment_request($1)', [inv])
+    expect(req.amount).toBe('450.75')
+    expect(req.upi_uri).toContain('&am=450.75&')
+    expect(req.upi_uri).not.toContain('451.00')
+    await asUser(U.cashier, (tx) => tx.query('select public.cancel_upi_payment_request($1)', [req.id]))
+    const pay = await call<{ id: string }>(U.cashier, `select public.record_cash_payment($1, 450.75, 500, $2) as id`, [inv, key()])
+    expect(await one(db, 'select change_returned::text from public.payments where id = $1', [pay.id])).toEqual({ change_returned: '49.25' })
+  })
+
+  it.each(AMOUNTS)('wholesale (GST-exclusive) ₹%s: GST added per line to the paisa; total, QR and balance agree', async (amount) => {
+    const inv = await invoice(U.manager, { channel: 'wholesale', customer_id: x.buyer, client_request_id: key(), lines: [{ variant_id: items[amount], warehouse_id: x.godown, quantity: 1 }] })
+    const h = await one<Record<string, string>>(db, `select grand_total::text, round_off::text, taxable_amount::text, cgst_amount::text, sgst_amount::text from public.sales_invoices where id = $1`, [inv])
+    const ts = computeInvoice({ lines: [{ key: '1', description: '', hsnCode: '9999', uom: 'piece', quantityMilli: toMilli(1), unitPricePaise: rupeesToPaise(amount), listPricePaise: rupeesToPaise(amount), priceSource: 'wholesale', gstRateBp: percentToBp(5) }], supplyType: 'intra_state', pricesIncludeTax: false, roundOffToRupee: false })
+    expect({ taxable: rupeesToPaise(h.taxable_amount!), cgst: rupeesToPaise(h.cgst_amount!), sgst: rupeesToPaise(h.sgst_amount!), grand: rupeesToPaise(h.grand_total!) })
+      .toEqual({ taxable: ts.totals.taxablePaise, cgst: ts.totals.cgstPaise, sgst: ts.totals.sgstPaise, grand: ts.totals.grandTotalPaise })
+    expect(h.taxable_amount).toBe(Number(amount).toFixed(2))
+    expect(h.round_off).toBe('0.00')
+    const req = await call<{ amount: string; id: string }>(U.manager, 'select id, amount::text from public.create_upi_payment_request($1)', [inv])
+    expect(req.amount).toBe(h.grand_total)
+    await asUser(U.manager, (tx) => tx.query('select public.cancel_upi_payment_request($1)', [req.id]))
+    expect(await balance(inv)).toEqual({ outstanding: h.grand_total, paid: '0.00' })
+  })
+
+  it('an owner who explicitly turns round-off on gets rounding (the setting still works, but is off by default)', async () => {
     await asUser(U.owner, (tx) => tx.query('update public.business_settings set round_off_invoice_total = true'))
     try {
-      const inv = await invoice(U.cashier, { channel: 'retail', client_request_id: key(), lines: [{ variant_id: x.item, warehouse_id: x.shop, quantity: 1 }] })
+      const inv = await invoice(U.cashier, { channel: 'retail', client_request_id: key(), lines: [{ variant_id: items['450.75'], warehouse_id: x.shop, quantity: 1 }] })
       expect(await one(db, 'select grand_total::text, round_off::text from public.sales_invoices where id = $1', [inv])).toEqual({ grand_total: '451.00', round_off: '0.25' })
-      expect((await call<{ amount: string }>(U.cashier, 'select amount::text from public.create_upi_payment_request($1)', [inv])).amount).toBe('451.00')
     } finally {
       await asUser(U.owner, (tx) => tx.query('update public.business_settings set round_off_invoice_total = false'))
     }
+  })
+})
+
+describe('UPI verification: owner and accountant only (migration 0018)', () => {
+  // A pending UPI payment and a pending bank-transfer payment on retail invoices.
+  const pendingUpi = async () => {
+    const inv = await invoice(U.cashier, { channel: 'retail', client_request_id: key(), lines: [{ variant_id: x.item, warehouse_id: x.shop, quantity: 1 }] })
+    const req = await call<{ id: string }>(U.cashier, 'select * from public.create_upi_payment_request($1)', [inv])
+    const id = (await call<{ id: string }>(U.cashier, 'select public.record_upi_payment($1) as id', [req.id])).id
+    return { inv, id }
+  }
+  let utr = 700_000_000_000
+  const nextUtr = () => String(++utr)
+
+  it.each([
+    ['manager', U.manager, /only the owner or the accountant can verify UPI/],
+    ['cashier', U.cashier, /payments\.verify/],
+    ['warehouse staff', U.warehouse, /payments\.verify/],
+  ])('%s cannot verify or reject a UPI payment by calling the database directly', async (_role, user, error) => {
+    const { inv, id } = await pendingUpi()
+    expect(await fails(user, `select public.verify_payment($1, 'bank_statement', $2)`, [id, nextUtr()])).toMatch(error)
+    expect(await fails(user, `select public.reject_payment($1, 'not received')`, [id])).toMatch(_role === 'manager' ? /only the owner or the accountant can reject UPI/ : error)
+    expect(await one(db, 'select status::text, verified_by from public.payments where id = $1', [id])).toEqual({ status: 'pending_verification', verified_by: null })
+    expect(await balance(inv)).toEqual({ outstanding: '450.75', paid: '0.00' })
+  })
+
+  it('anonymous users cannot call verification at all', async () => {
+    const { id } = await pendingUpi()
+    await expect(as(db, 'anon', null, (tx) => tx.query(`select public.verify_payment($1, 'bank_statement', '700000009999')`, [id]))).rejects.toThrow(/permission denied/)
+    await expect(as(db, 'anon', null, (tx) => tx.query(`select public.reject_payment($1, 'x')`, [id]))).rejects.toThrow(/permission denied/)
+  })
+
+  it.each([['owner', U.owner], ['accountant', U.accountant]])('%s can verify a UPI payment; verifier and time are recorded', async (_role, user) => {
+    const { inv, id } = await pendingUpi()
+    const ref = nextUtr()
+    await asUser(user, (tx) => tx.query(`select public.verify_payment($1, 'bank_statement', $2)`, [id, ref]))
+    const row = await one<{ status: string; verified_by: string; reference: string; has_time: boolean }>(db,
+      'select status::text, verified_by, reference, verified_at is not null as has_time from public.payments where id = $1', [id])
+    expect(row).toEqual({ status: 'confirmed', verified_by: user, reference: ref, has_time: true })
+    expect(await balance(inv)).toEqual({ outstanding: '0.00', paid: '450.75' })
+    // The same UTR can never back a second payment.
+    const second = await pendingUpi()
+    expect(await fails(user, `select public.verify_payment($1, 'bank_statement', $2)`, [second.id, ref])).toMatch(/already recorded/)
+  })
+
+  it('owner and accountant can reject a UPI payment', async () => {
+    for (const user of [U.owner, U.accountant]) {
+      const { id } = await pendingUpi()
+      await asUser(user, (tx) => tx.query(`select public.reject_payment($1, 'Not in the bank statement')`, [id]))
+      expect(await one(db, 'select status::text, verified_by from public.payments where id = $1', [id])).toEqual({ status: 'rejected', verified_by: user })
+    }
+  })
+
+  it('managers keep their other permissions: they still verify bank transfers and see wholesale finance', async () => {
+    const inv = await invoice(U.cashier, { channel: 'retail', client_request_id: key(), lines: [{ variant_id: x.item, warehouse_id: x.shop, quantity: 1 }] })
+    const bank = (await call<{ id: string }>(U.cashier, `select public.record_payment('bank_transfer', 450.75, null, $1) as id`, [inv])).id
+    await asUser(U.manager, (tx) => tx.query(`select public.verify_payment($1, 'bank_statement', 'NEFT-TEST-0001')`, [bank]))
+    expect(await balance(inv)).toEqual({ outstanding: '0.00', paid: '450.75' })
+    const perms = (await rows<{ p: string }>(db, `select permission_code as p from public.role_permissions where role = 'manager'`)).map((r) => r.p)
+    expect(perms).toEqual(expect.arrayContaining(['payments.verify', 'payments.record', 'finance.view_wholesale', 'sales.wholesale', 'credit.view', 'transfers.approve']))
+    expect(perms).not.toContain('payments.verify_upi')
+    const upi = (await rows<{ r: string }>(db, `select role::text as r from public.role_permissions where permission_code = 'payments.verify_upi' order by 1`)).map((x) => x.r)
+    expect(upi).toEqual(['accountant', 'owner'])
   })
 })
 
